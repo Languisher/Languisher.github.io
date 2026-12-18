@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="373" viewBox="0 0 900 373" role="img" aria-labelledby="t d">
+<title id="t">DiffKV 的双向页表与空闲页队列</title><desc id="d">高精度页号从左往右排，低精度页号从右往左排。头 A 释放页 6 和 7，头 B 释放页 11。</desc>
+<rect width="900" height="373" fill="white"/>
+<g font-family="Arial, PingFang SC, Microsoft YaHei, sans-serif" font-size="21" fill="#142c40">
+<rect x="141.00" y="22" width="22.00" height="18" fill="#286493"/>
+<text x="173" y="39" text-anchor="start" font-size="21" font-weight="400" fill="#142c40">高精度页 →</text>
+<rect x="377.00" y="22" width="22.00" height="18" fill="#e1e6ea"/>
+<text x="409" y="39" text-anchor="start" font-size="21" font-weight="400" fill="#142c40">可归还的页</text>
+<rect x="648.00" y="22" width="22.00" height="18" fill="#08776e"/>
+<text x="680" y="39" text-anchor="start" font-size="21" font-weight="400" fill="#142c40">← 低精度页</text>
+<text x="100" y="109" text-anchor="middle" font-size="22" font-weight="600" fill="#142c40">头 A</text>
+<rect x="177.00" y="71" width="159.00" height="61" fill="#286493"/>
+<text x="256" y="111" text-anchor="middle" font-size="27" font-weight="600" fill="white">5</text>
+<rect x="342.00" y="71" width="159.00" height="61" fill="#e1e6ea"/>
+<text x="421" y="111" text-anchor="middle" font-size="27" font-weight="600" fill="#536779">6</text>
+<rect x="507.00" y="71" width="159.00" height="61" fill="#e1e6ea"/>
+<text x="586" y="111" text-anchor="middle" font-size="27" font-weight="600" fill="#536779">7</text>
+<rect x="672.00" y="71" width="159.00" height="61" fill="#08776e"/>
+<text x="751" y="111" text-anchor="middle" font-size="27" font-weight="600" fill="white">8</text>
+<text x="100" y="195" text-anchor="middle" font-size="22" font-weight="600" fill="#142c40">头 B</text>
+<rect x="177.00" y="157" width="159.00" height="61" fill="#286493"/>
+<text x="256" y="197" text-anchor="middle" font-size="27" font-weight="600" fill="white">9</text>
+<rect x="342.00" y="157" width="159.00" height="61" fill="#286493"/>
+<text x="421" y="197" text-anchor="middle" font-size="27" font-weight="600" fill="white">10</text>
+<rect x="507.00" y="157" width="159.00" height="61" fill="#e1e6ea"/>
+<text x="586" y="197" text-anchor="middle" font-size="27" font-weight="600" fill="#536779">11</text>
+<rect x="672.00" y="157" width="159.00" height="61" fill="#08776e"/>
+<text x="751" y="197" text-anchor="middle" font-size="27" font-weight="600" fill="white">12</text>
+<line x1="35" y1="244" x2="861" y2="244" stroke="#dfe6ea" stroke-width="1.5" stroke-dasharray="none"/>
+<text x="36" y="290" text-anchor="start" font-size="22" font-weight="600" fill="#142c40">队尾写入</text>
+<rect x="177.00" y="262" width="159.00" height="49" fill="#e1e6ea"/>
+<text x="256" y="295" text-anchor="middle" font-size="25" font-weight="600" fill="#142c40">6</text>
+<text x="256" y="343" text-anchor="middle" font-size="19" font-weight="400" fill="#536779">槽 20 · A</text>
+<rect x="342.00" y="262" width="159.00" height="49" fill="#e1e6ea"/>
+<text x="421" y="295" text-anchor="middle" font-size="25" font-weight="600" fill="#142c40">7</text>
+<text x="421" y="343" text-anchor="middle" font-size="19" font-weight="400" fill="#536779">槽 21 · A</text>
+<rect x="507.00" y="262" width="159.00" height="49" fill="#e1e6ea"/>
+<text x="586" y="295" text-anchor="middle" font-size="25" font-weight="600" fill="#142c40">11</text>
+<text x="586" y="343" text-anchor="middle" font-size="19" font-weight="400" fill="#536779">槽 22 · B</text>
+<text x="685" y="294" text-anchor="start" font-size="21" font-weight="400" fill="#536779">→ 新队尾</text>
+</g></svg>

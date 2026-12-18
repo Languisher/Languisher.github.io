@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="406" viewBox="0 0 900 406" role="img" aria-labelledby="t d">
+<title id="t">KVQuant 的稀疏计算开销</title><desc id="d">16K 上下文中，Value 稀疏计算为 58.2 微秒，接近稠密计算的 62 微秒。数据来自表 22。</desc>
+<rect width="900" height="406" fill="white"/>
+<g font-family="Arial, PingFang SC, Microsoft YaHei, sans-serif" font-size="21" fill="#142c40">
+<rect x="25.00" y="18" width="23.00" height="18" fill="#536779"/>
+<text x="58" y="35" text-anchor="start" font-size="21" font-weight="400" fill="#142c40">FP16</text>
+<rect x="174.00" y="18" width="23.00" height="18" fill="#286493"/>
+<text x="207" y="35" text-anchor="start" font-size="21" font-weight="400" fill="#142c40">打包</text>
+<rect x="310.00" y="18" width="23.00" height="18" fill="#08776e"/>
+<text x="343" y="35" text-anchor="start" font-size="21" font-weight="400" fill="#142c40">稠密乘法</text>
+<rect x="489.00" y="18" width="23.00" height="18" fill="#b45425"/>
+<text x="522" y="35" text-anchor="start" font-size="21" font-weight="400" fill="#142c40">稀疏乘法</text>
+<text x="860" y="35" text-anchor="end" font-size="19" font-weight="400" fill="#536779">耗时（微秒）</text>
+<line x1="152.0" y1="60" x2="152.0" y2="354" stroke="#dfe6ea" stroke-width="1.5" stroke-dasharray="none"/>
+<text x="152.0" y="384" text-anchor="middle" font-size="19" font-weight="400" fill="#536779">0</text>
+<line x1="297.0" y1="60" x2="297.0" y2="354" stroke="#dfe6ea" stroke-width="1.5" stroke-dasharray="none"/>
+<text x="297.0" y="384" text-anchor="middle" font-size="19" font-weight="400" fill="#536779">50</text>
+<line x1="442.0" y1="60" x2="442.0" y2="354" stroke="#dfe6ea" stroke-width="1.5" stroke-dasharray="none"/>
+<text x="442.0" y="384" text-anchor="middle" font-size="19" font-weight="400" fill="#536779">100</text>
+<line x1="587.0" y1="60" x2="587.0" y2="354" stroke="#dfe6ea" stroke-width="1.5" stroke-dasharray="none"/>
+<text x="587.0" y="384" text-anchor="middle" font-size="19" font-weight="400" fill="#536779">150</text>
+<line x1="732.0" y1="60" x2="732.0" y2="354" stroke="#dfe6ea" stroke-width="1.5" stroke-dasharray="none"/>
+<text x="732.0" y="384" text-anchor="middle" font-size="19" font-weight="400" fill="#536779">200</text>
+<text x="117" y="94" text-anchor="end" font-size="21" font-weight="600" fill="#142c40">K · 2K</text>
+<rect x="152.00" y="62" width="96.57" height="19" fill="#536779"/>
+<text x="258.57" y="78" text-anchor="start" font-size="18" font-weight="400" fill="#536779">33.3</text>
+<rect x="152.00" y="86" width="13.05" height="25" fill="#286493"/>
+<rect x="165.05" y="86" width="37.70" height="25" fill="#08776e"/>
+<rect x="202.75" y="86" width="23.49" height="25" fill="#b45425"/>
+<text x="236" y="106" text-anchor="start" font-size="19" font-weight="600" fill="#142c40">25.6</text>
+<text x="117" y="169" text-anchor="end" font-size="21" font-weight="600" fill="#142c40">V · 2K</text>
+<rect x="152.00" y="137" width="75.40" height="19" fill="#536779"/>
+<text x="237.39999999999998" y="153" text-anchor="start" font-size="18" font-weight="400" fill="#536779">26.0</text>
+<rect x="152.00" y="161" width="11.89" height="25" fill="#286493"/>
+<rect x="163.89" y="161" width="29.00" height="25" fill="#08776e"/>
+<rect x="192.89" y="161" width="22.91" height="25" fill="#b45425"/>
+<text x="226" y="181" text-anchor="start" font-size="19" font-weight="600" fill="#142c40">22.1</text>
+<text x="117" y="244" text-anchor="end" font-size="21" font-weight="600" fill="#142c40">K · 16K</text>
+<rect x="152.00" y="212" width="636.26" height="19" fill="#536779"/>
+<text x="798.26" y="228" text-anchor="start" font-size="18" font-weight="400" fill="#536779">219.4</text>
+<rect x="152.00" y="236" width="13.05" height="25" fill="#286493"/>
+<rect x="165.05" y="236" width="254.04" height="25" fill="#08776e"/>
+<text x="292" y="255" text-anchor="middle" font-size="18" font-weight="400" fill="white">87.6</text>
+<rect x="419.09" y="236" width="99.18" height="25" fill="#b45425"/>
+<text x="528" y="256" text-anchor="start" font-size="19" font-weight="600" fill="#142c40">126.3</text>
+<text x="117" y="319" text-anchor="end" font-size="21" font-weight="600" fill="#142c40">V · 16K</text>
+<rect x="152.00" y="287" width="590.73" height="19" fill="#536779"/>
+<text x="752.7299999999999" y="303" text-anchor="start" font-size="18" font-weight="400" fill="#536779">203.7</text>
+<rect x="152.00" y="311" width="11.89" height="25" fill="#286493"/>
+<rect x="163.89" y="311" width="179.80" height="25" fill="#08776e"/>
+<text x="254" y="330" text-anchor="middle" font-size="18" font-weight="400" fill="white">62</text>
+<rect x="343.69" y="311" width="168.78" height="25" fill="#b45425"/>
+<text x="428" y="330" text-anchor="middle" font-size="18" font-weight="400" fill="white">58.2</text>
+<text x="522" y="331" text-anchor="start" font-size="19" font-weight="600" fill="#142c40">124.5</text>
+</g></svg>
