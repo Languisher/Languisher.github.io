@@ -1,13 +1,13 @@
 ---
-content_lang: zh-CN
-title: KV Cache 压缩，两个比特够用吗？
-subtitle: 从 KIVI 的量化方向到 DiffKV 的显存管理
+title: Can a 32K Prompt Fit in 1 GiB of KV Cache?
+subtitle: What five compression schemes store and what the GPU reads back
+content_lang: en
 date: 2026-12-18
 author: Nan Lin
 draft: false
-description: 沿着一次解码，看看 KIVI、KVQuant、QServe、MILLION 和 DiffKV 怎样压缩历史的 Key 和 Value，又怎样用它们算出下一个 token。
+description: A worked example of KV cache compression, from the cost of a two-bit group to the attention kernel and the pages a serving system can reuse.
 tldr: |
-  一份 32K 的合同，原本需要 4 GiB 的 KV Cache。用 2 bit 存一个数，光存编号只要 512 MiB。剩下的显存怎么花，决定了模型还能查到哪些条款，也决定了每生成一个 token 要为解压多做多少计算。
+  A 32K prompt that takes 4 GiB in FP16 needs 512 MiB of two-bit codes. Group parameters and a floating-point tail bring one KIVI layout to 774.5 MiB. Whether those savings make decoding faster depends on how the GPU uses the codes.
 categories:
   - ai-infra
 tags:
@@ -17,69 +17,69 @@ tags:
 show_toc: true
 ---
 
-你把一份合同交给模型，问它第七条约定哪天交货。模型读完合同，找到了第七条。假如这时把存放条款内容的那部分缓存压到每个数只剩 2 bit，模型还能读准那个日期吗？
+A request arrives with a 32K-token contract. The reader wants the delivery date in clause seven. The server has **1 GiB left for this request’s key–value (KV) cache** and must reserve space for up to 1,024 more tokens. Should the scheduler admit it?
 
-[KIVI 在 Llama-2-13B 上做过一个实验](https://arxiv.org/pdf/2402.02750v2#page=4)。把注意力权重固定下来，只压缩存放内容的 Value。两种方法都给每个数分配 2 bit，其中一种还原出来的 Value 更接近原值，代入注意力计算，输出误差却是另一种的 **14 倍**。
+The model in this example needs 4 GiB to cache the prompt in FP16. Four bits per element would fill the last gigabyte before the server stored a single scale or generated a word. Two-bit codes would leave 512 MiB to cover both. There’s a second question for the serving team. If the reader asks about late fees next, can the model still look up the appendix?
 
-差别出在分组上。第七条对应的向量里，一个很小的数可能因为和另一行的大数共用一套刻度，在量化时被舍掉了。
+I’ll use five papers to follow that request from the first cache write to the next attention lookup. KIVI and KVQuant explain how to choose which numbers share a scale. QServe and MILLION take different approaches to the work the GPU repeats on every read. DiffKV decides how much memory to give each position and returns spare pages to the server.
 
-这篇文章用五篇论文讲清楚 **KV Cache 怎样压缩，压完又怎样参与下一步解码**。我会从一份 32K 的合同算起，先看 KIVI 和 KVQuant 怎样决定每个数能用哪些刻度，再看 QServe 和 MILLION 怎样减少 GPU 每次读缓存时要做的计算。等到读者追问附录里的违约金，我们还会遇到 DiffKV 要解决的问题。第一次提问时几乎用不到的那几页，值得给它们留多少显存？
+For each design I’ll count the bytes that stay allocated, trace the work needed to read them and look at an experiment that tests what the model can still retrieve. These costs can move in opposite directions. On an A100, QServe’s first attempt at halving the KV payload made the attention kernel slower.
 
-## 一条 32K 的请求要存什么？
+## What does one decode step read?
 
-### 为什么只缓存 K 和 V
+### The lifetime of a key and a value
 
-在模型的每一层，当前位置的隐藏状态经过三次线性投影，得到 Query、Key 和 Value，简称 Q、K、V。先只看一个注意力头。把当前位置的 Query 记作 $q$，第 $i$ 个位置留下的 Key 和 Value 记作 $k_i$ 和 $v_i$，每个向量有 $d$ 个元素。到第 $T$ 个位置，注意力算的是
+During prefill the model processes the prompt and produces the distribution for the first output token. At each attention layer, a projection of the hidden state at position $i$ gives a query, a key $k_i$ and a value $v_i$. For a single head, let $q$ be the current query, $d$ the head dimension and $T$ the number of visible positions, including the current one. The head computes
 
 $$
-s_i=\frac{q^\top k_i}{\sqrt d},\qquad
-p_i=\frac{\exp(s_i)}{\sum_{j=1}^T\exp(s_j)},\qquad
+s_i=\frac{q^\top k_i}{\sqrt d},\quad
+p_i=\frac{e^{s_i}}{\sum_j e^{s_j}},\quad
 o=\sum_{i=1}^T p_i v_i.
 $$
 
-$q$ 用来提出这一步的查询。每个 $k_i$ 和它做一次点积，得到分数 $s_i$。Softmax 把分数变成总和为 1 的权重 $p_i$。最后，模型按这个权重把各处的 $v_i$ 加起来，得到这个头的输出 $o$。
+The keys determine how much weight each position receives. The values determine what comes back from those positions. If a head puts most of its weight on the date in clause seven, an error in the key can move that weight to a different date. An error in the value changes what the head retrieves even when it found the right position.
 
-生成下一个 token 时，查询变了。原来的 $q$ 已经完成了工作，原来的 $p_i$ 也得重新算。但因果注意力只允许每个位置看自己和过去，给合同末尾追加一句话，不会改变第七条在这一层算出的 K 和 V。把各层的 K 和 V 留在显存里，下一步就能直接用新的 Query 去查。这部分随序列增长的存储就是 KV Cache。
+The next token brings a new query. Causal attention keeps the earlier hidden states unchanged as the document grows, so the model can reuse the keys and values it already computed. Each decode step appends one row to each key and value matrix, then uses the entire visible history for full attention.
 
-读完整段输入的过程叫 **prefill**。模型可以同时算许多位置的 Query，也在这一阶段写下整篇合同的 KV。接下来进入 **decode**。只看这一份合同、这一层的一个 KV 头，每步只追加一行 K 和一行 V，却要用到此前几万行。若写入时就把一行数据压缩好，后面每生成一个 token 都要再读它一次。
+This timing matters for evaluation. In [KIVI’s prefill path](https://arxiv.org/pdf/2402.02750v2#page=5), attention uses the original floating-point K and V while the model builds a compressed cache for later steps. A test that scores only the first output token can finish before the model ever reads the compressed prompt. Asking for a multi-token date gives the cache a chance to affect the answer.
 
-### 先算每个 token 的字节数
+### From tensor shape to bytes
 
-设模型有 $L$ 层，每层有 $H_{KV}$ 个 KV 头。把等长的 $B$ 条请求放在一起。将每层投影得到的 $[B,T,H_{KV}d]$ 拆出头维度并转置，K 和 V 就各有一个形状为 $[B,H_{KV},T,d]$ 的张量。固定请求和头，剩下的就是一张 $T\times d$ 的表。每一行对应一个 token，每一列对应向量里的一个通道。
+For a batch of $B$ independent sequences of length $T$, each layer holds two logical tensors of shape $[B,H_{KV},T,d]$. Fix one request and one KV head. Each tensor is now a matrix with a row per token and a column per channel. A paged implementation can scatter the rows across physical blocks without changing the calculation.
 
-下文一直用同一个算例。取 $L=32$、$H_{KV}=8$、$d=128$，每个数用 2 字节的 FP16 存。一个 token 跨所有层要用
-
-$$
-32\times 8\times\underbrace{2}_{K,V}\times128\times2
-=131{,}072\ \text{bytes}=128\ \text{KiB}.
-$$
-
-于是，32K 个 token 就占了 **4 GiB**。再来一份同样长、内容不同的合同，模型权重仍可共用，缓存要再加 4 GiB。[^units]
-
-把 K、V 每个元素的位宽分别记成 $b_K,b_V$。对于独立、等长、保留全部位置的请求，向量本身占用的字节数为
+Take a model with 32 layers, 32 query heads, eight KV heads and 128 elements per key or value. Across all layers one token in FP16 costs
 
 $$
-M=B\,L\,H_{KV}\,T\,d\,\frac{b_K+b_V}{8}.
+32\times8\times\underbrace{2}_{K,V}\times128\times2
+=128\ \text{KiB}.
 $$
 
-| 存储格式 | 每个位置、每层、每个 KV 头 | 一条 32K 请求 |
-|---|---:|---:|
-| FP16 或 BF16 | 512 B | 4 GiB |
-| K8V8 | 256 B | 2 GiB |
-| K8V4 | 192 B | 1.5 GiB |
-| K4V4 | 128 B | 1 GiB |
-| K4V2 | 96 B | 768 MiB |
-| K2V2 | 64 B | 512 MiB |
+That gives us 4 GiB for 32,768 positions. A second request with an unrelated contract adds another 4 GiB. Both requests use the same weights.[^units]
 
-表里的 K4V2 表示 K 用 4 bit，V 用 2 bit。512 MiB 是把所有数都装进两位编码后，这些编码本身的大小。稍后算 KIVI 时，光是告诉 GPU 每组编码代表多大的数，就要再加 256 MiB。
+For $L$ layers and payload widths $b_K,b_V$ in bits, the bytes in the vectors alone come to
 
-### 模型结构已经替我们省了多少
+$$
+M_{\rm payload}=B L H_{KV} T d\,\frac{b_K+b_V}{8}.
+$$
 
-上面只数了 KV 头。假设有 32 个 Query 头，为什么可以只存 8 份 K 和 V？
+| Format | One token, layer and KV head | 32K prompt | 1,024 more rows |
+|---|---:|---:|---:|
+| FP16 or BF16 | 512 B | 4 GiB | 128 MiB |
+| K8V8 | 256 B | 2 GiB | 64 MiB |
+| K8V4 | 192 B | 1.5 GiB | 48 MiB |
+| K4V4 | 128 B | 1 GiB | 32 MiB |
+| K4V2 | 96 B | 768 MiB | 24 MiB |
+| K2V2 | 64 B | 512 MiB | 16 MiB |
 
-在普通的多头注意力（MHA）里，每个 Query 头都有自己的 K 和 V。换成[分组查询注意力（GQA）](https://arxiv.org/pdf/2305.13245v3#page=2)，可以把 32 个 Query 头分成 8 组。每组的 4 个 Query 去查同一张 K 表，得到各自的权重，再从同一张 V 表里取信息。这一改动把算例中的 16 GiB 降到了 4 GiB。所有 Query 头共用一组 KV 就是 MQA，只需 512 MiB。共享关系由模型的投影层决定。
+K4V2 gives each key element four bits and each value element two. Read across that row and there are 232 MiB left in our budget for everything else. Whether that is enough depends on how many elements share the same quantization parameters.
 
-[DeepSeek-V2 的多头潜在注意力（MLA）](https://arxiv.org/pdf/2405.04434v5#page=7)进一步利用了 K 和 V 来自同一个隐藏状态这一点。先把它投影到较短的向量 $c_i$，再用每个头各自的矩阵 $U_K,U_V$ 得到内容部分的 $k_i=U_Kc_i$ 和 $v_i=U_Vc_i$。代入前面的两次乘法，有
+### Why count eight heads when there are 32 queries?
+
+With multi-head attention (MHA), 32 query heads would each have their own K and V. Our prompt would take 16 GiB. [Grouped-query attention (GQA)](https://arxiv.org/pdf/2305.13245v3#page=2) lets four queries share one KV head in this example. They can assign very different probabilities to the same rows. Sharing a single KV head across all 32 queries gives multi-query attention (MQA), which brings the FP16 footprint down to 512 MiB.
+
+Those choices are part of the model. The kernel still controls how often a shared row travels from GPU high-bandwidth memory (HBM) to the compute units. For our GQA model, a single pass over one layer’s 32K history reads 128 MiB of FP16 KV. If each of the four queries per KV head loads the same rows independently, they issue 512 MiB of logical loads. Cache hits or explicit reuse inside a thread block can keep much of that traffic off HBM.
+
+[DeepSeek-V2’s multi-head latent attention (MLA)](https://arxiv.org/pdf/2405.04434v5#page=7) changes the stored object itself. It projects each hidden state into a shorter vector $c_i$. For the content part of a head, write $k_i=U_Kc_i$ and $v_i=U_Vc_i$. Then
 
 $$
 \begin{aligned}
@@ -88,17 +88,15 @@ q^\top U_Kc_i&=(U_K^\top q)^\top c_i,\\
 \end{aligned}
 $$
 
-第一行把对几万个历史向量的变换移到了一个新 Query 上。第二行允许先把短向量加权求和，最后再投影一次。这样就能直接缓存 $c_i$。位置旋转会在 $q$ 和 $U_K$ 之间插入一个随位置变化的矩阵，破坏第一步合并。MLA 为此[单独留了一小段带位置信息的 Key](https://arxiv.org/pdf/2405.04434v5#page=8)，它也要计入缓存。
+The first line moves a transform from thousands of historical keys to one query. The second lets the head sum short vectors before expanding the result. A position-dependent rotation between $q$ and $U_K$ would prevent the first rearrangement. MLA therefore [caches a separate positional key](https://arxiv.org/pdf/2405.04434v5#page=8) alongside $c_i$.
 
-如果手上已经有一个训练好的 GQA 模型，8 个 KV 头都得留着，还有哪些字节可以省？回到刚才那张 $T\times d$ 的表，先看能不能让每个格子少占几位。
+For the rest of the article the checkpoint is fixed. We have eight KV heads and need to make their rows cheaper to keep.
 
-## KIVI 如何把一张表压到 2 bit
+## Which numbers should share a scale?
 
-### 四个编码能表示哪些数
+### The cost of a scale
 
-FP16 和 BF16 都给每个数留了自己的符号、指数和尾数。换成 2 bit 整数，一个格子只能写 0、1、2、3。要让这四个编号有用，得约定它们分别代表什么。
-
-[KIVI 第 3.1 节](https://arxiv.org/pdf/2402.02750v2#page=3)采用分组的非对称均匀量化。选一组数，记最小值为 $a$、最大值为 $b$。把两端之间的距离等分成 $2^r-1$ 段，$r$ 是每个数的位宽。相邻两点间的距离 $\Delta$ 就是 scale。写入编号 $u$ 和读回近似值 $\hat x$ 的过程是
+A two-bit code can select one of four numbers. [KIVI, §3.1](https://arxiv.org/pdf/2402.02750v2#page=3) uses a uniform grid within each group. Let $a$ and $b$ be the smallest and largest elements in a group and let $r$ be the number of bits. The encoder writes $u$ and the decoder reconstructs $\hat x$.
 
 $$
 \begin{aligned}
@@ -108,13 +106,13 @@ u&=\operatorname{round}\left(\frac{x-a}{\Delta}\right),\\
 \end{aligned}
 $$
 
-例如把 $[0,1,2,12]$ 放在一组，2 bit 能表示 $0,4,8,12$。原来的 1 会被还原成 0。要是把 12 换成 3，四个数就都可以精确表示。这里的 1 完全没变，变的是和它同组的最大值。[^constant]
+For $[0,1,2,12]$, the four available levels are $0,4,8,12$. The value 1 rounds to 0. Replace the 12 with a 3 and the encoder can preserve all four elements exactly. Which numbers share the range matters as much as the bit width.[^constant]
 
-均匀指的是相邻刻度等距。非对称指的是区间不必以零为中心。KIVI 标题里的 *asymmetric* 还有一层更具体的意思，K 和 V 选邻居的方向不同。
+Small groups limit the damage one large element can do, but each group needs its own range. Suppose we store the minimum and step size in FP16. A group of 32 two-bit codes occupies eight bytes. The two parameters add four bytes, bringing the average to **three bits per element**. Halving the group size raises the average to four bits.
 
-### Key 按列分组，Value 按行分组
+### KIVI groups keys by channel and values by token
 
-在 KIVI 观察的模型里，有些 Key 通道在很多位置上都特别大。假设连续三个位置的 Key 是
+KIVI found that some key channels repeatedly take large values. Consider three consecutive keys.
 
 $$
 K=\begin{bmatrix}
@@ -124,320 +122,307 @@ K=\begin{bmatrix}
 \end{bmatrix}.
 $$
 
-沿第一行量化，步长约为 3.97，三个小数都会被还原成 0.1。沿第一列量化，步长只有约 0.067。第二列的 12 和 15 再大，也只影响这一列。固定通道，把连续多个 token 放进一组，就是 **per-channel** 量化。
+Across the first row the step is about 3.97. All three small entries reconstruct as 0.1. Down the first column the step is about 0.067. The 12 and 15 now affect only the second column. Holding the channel fixed and grouping consecutive tokens is **per-channel quantization**.
 
-V 上还有一个更容易忽略的问题。假设第七条和紧随其后的补充说明在某个通道上的值分别为 1 和 12，这一步的注意力权重分别为 0.99 和 0.01。输出的这个分量原来是 $0.99\times1+0.01\times12=1.11$。如果两者与一个 0 共用上面的量化区间，1 变成了 0，12 原样保留。即使那个 0 所在的位置权重为零，结果也只剩 0.12。
+For values, think about who will use the result. Suppose a head assigns probability 0.99 to the date and 0.01 to a nearby qualification. In one value channel those positions hold 1 and 12. The output in that channel is $0.99\times1+0.01\times12=1.11$. If the two values share a group with a zero, the two-bit grid above rounds 1 to 0 and preserves 12. The output falls to 0.12.
 
-补充说明只占了 1% 的注意力，却决定了第七条能用多细的刻度。KIVI 把同一个 token 内的一段通道放到一组，称为 **per-token** 量化。这样补充说明里的数再大，也改不了第七条那一行的刻度。
+The qualification received only 1% of the attention and still set the precision of the date. Grouping adjacent channels within a single row confines that effect to one position. KIVI uses this **per-token quantization** for V.
 
-[论文表 2](https://arxiv.org/pdf/2402.02750v2#page=4)把这个现象分两步测了出来。下面是 Llama-2-13B 各层、各头的相对误差统计量，沿用论文数值，越小越好。
+[KIVI, Table 2](https://arxiv.org/pdf/2402.02750v2#page=4) measures both the reconstruction error and the error in the operation that consumes the tensor. These are the paper’s relative error statistics for Llama-2-13B, averaged across heads and layers. Lower is better.
 
-| 测量对象 | 按 token | 按通道 |
+| Quantity measured | Per token | Per channel |
 |---|---:|---:|
-| K 本身的重建误差 | 13.67 | 4.55 |
-| 仅量化 K 后，注意力权重的误差 | 47.00 | 9.60 |
-| V 本身的重建误差 | 4.57 | 3.73 |
-| 仅量化 V 后，注意力输出的误差 | 3.55 | 49.89 |
+| Key reconstruction | 13.67 | 4.55 |
+| Attention probabilities after quantizing K | 47.00 | 9.60 |
+| Value reconstruction | 4.57 | 3.73 |
+| Attention output after quantizing V | 3.55 | 49.89 |
 
-开头的 14 倍就来自最后一行，$49.89/3.55\approx14.1$。对 V 而言，单独衡量每个格子还原得准不准，会选中按列量化。把同一批 V 乘上模型真正给出的权重，结论翻了过来。
+If I selected the V layout by reconstruction error, I’d pick the column groups. The last row shows the price of that decision. With the attention probabilities held fixed, the output error grows by **14×**. The [error calculation](#how-key-and-value-errors-reach-the-output) explains when a large reconstruction error can have little influence on a particular query.
 
-### 一个 token 到来时，去哪里找同组的另外 31 个？
+### What happens when the next row arrives?
 
-按行量化的 V 一生成就有了全部通道，可以立刻分组。按列量化的 K 得等后面的 token 到齐。要是新来一个更大的数就重新调整整列的范围，之前存下的编号也得跟着改。
+A new value already has all its channels. A new key may still be waiting for the other 31 tokens in its group. Recomputing a channel’s scale every time a new extreme arrives would invalidate the codes that used the old scale.
 
-[KIVI 的算法 1](https://arxiv.org/pdf/2402.02750v2#page=12)把已经量化的历史和还在等待的浮点数据分开。取组大小 $G=32$，浮点缓冲区长度 $R=128$。每次 K 攒齐 128 行就一次处理，每列分成 4 组，各自确定刻度。已经写好的组从此不再改动。V 则一直保留最近 128 行的 FP16 数据，每来一行，只把刚滑出窗口的那一行量化。
+[KIVI, Algorithm 1](https://arxiv.org/pdf/2402.02750v2#page=12) solves this by closing groups in batches. Take a group size $G=32$ and a residual length $R=128$. Each time 128 floating-point keys accumulate, KIVI quantizes four groups of 32 per column and clears the key buffer. The value buffer works as a sliding window. It holds the latest 128 rows in FP16 and quantizes the oldest row as it leaves.
 
-[![虚线框圈出共用一套刻度的元素。下面两条黄色区域分别是等着凑满一批的 K 和随序列向前滑动的 V。](Attachments/Pasted%20image%2020261218125742.png)](Attachments/Pasted%20image%2020261218125742.png)
+[![Each shaded group shares one scale. At 130 positions the first 128 keys have been compressed, while only two values have left the floating-point window.](Attachments/kvcache-compression-papers/kivi-layout.svg)](Attachments/kvcache-compression-papers/kivi-layout.svg)
 
-假设 prefill 有 129 个 token。这次注意力计算用的是完整精度的 K 和 V。写入缓存后，K 已压缩 128 行，V 只压缩了第一行。再生成一个 token，处理到位置 130，两个缓冲区就变成了下表的第一行。
+Prefill a 129-token prompt, then feed the first generated token back into the model. The first row below shows the cache for that query. Positions start at one.
 
-| 已处理的位置数 | 已量化的 K | FP16 的 K | 已量化的 V | FP16 的 V |
+| Positions | Packed K | FP16 K | Packed V | FP16 V |
 |---:|---|---|---|---|
-| 130 | 1 到 128 | 129 到 130 | 1 到 2 | 3 到 130 |
-| 255 | 1 到 128 | 129 到 255 | 1 到 127 | 128 到 255 |
-| 256 | 1 到 256 | 空 | 1 到 128 | 129 到 256 |
-| 257 | 1 到 256 | 257 | 1 到 129 | 130 到 257 |
+| 130 | 1–128 | 129–130 | 1–2 | 3–130 |
+| 255 | 1–128 | 129–255 | 1–127 | 128–255 |
+| 256 | 1–256 | Empty | 1–128 | 129–256 |
+| 257 | 1–256 | 257 | 1–129 | 130–257 |
 
-以第 130 个位置的查询为例。算 $QK^\top$ 时要在第 128 行后面拼接两段分数，对全部 130 个位置做一次 softmax。把整行注意力权重记作 $P$。算 $PV$ 时却得在第 2 行后面切开权重。前两个权重乘上量化的 V，后 128 个乘上浮点的 V，两个输出向量相加。两次矩阵乘法各自在需要时还原一小块数据，量化区和浮点区的分界可以不同。
+At position 130, concatenate the two sets of key scores after row 128 and apply softmax over all 130 positions. Now split those probabilities **after row 2** for the value products. Multiply the first two weights by the corresponding reconstructed values and the other 128 by the FP16 rows, then add the two output vectors.
 
-保留这段浮点数据也影响模型的回答。[表 3](https://arxiv.org/pdf/2402.02750v2#page=8)里，Llama-2-7B 在 GSM8K 上的 FP16 得分是 13.50。按上述方向把所有位置都模拟量化到 2 bit，得分降到 5.76。用带浮点缓冲区的 KIVI-2，得分回到 12.74。
+A kernel that uses the K boundary for both products would look for 126 values in the wrong buffer. KIVI fuses dequantization into the individual matrix products, so it can consume each packed region without first writing out a full FP16 copy.
 
-### 512 MiB 的编码最后占了多少显存
+The floating-point rows also affect quality. In [Table 3](https://arxiv.org/pdf/2402.02750v2#page=8), Llama-2-7B scores 13.50 on GSM8K in FP16. Simulating the same two-bit grouping on every position gives 5.76. With the residual buffers, KIVI-2 scores 12.74.
 
-按每组另存一个 FP16 最小值和一个 FP16 步长来算，32 个数的编号占 8 字节，两个参数占 4 字节。摊到每个数是 $2+32/32=3$ bit。相对 FP16，这一段节省了 81.25%。
+### The cache shrinks at position 256
 
-32K 刚好是 128 的整数倍。K 已经全部量化，V 还有 128 行浮点数。把前面 512 MiB 的编号和 256 MiB 的分组参数相加，再把最后 128 行 V 从 3 bit 换回 16 bit，整条请求合计约 **774.5 MiB**。同一个位置上的 K、V 可以处在不同精度。
+At exactly 32K tokens, every key group has closed. Start with 512 MiB of codes and add 256 MiB of group parameters. Replacing the last 128 rows of V with FP16 adds another 6.5 MiB. The result is **774.5 MiB** of live data under our layout assumptions.
 
-[![按上述布局推算。每到 128 的整数倍，K 会整批量化，V 留下的 128 行浮点数则一直占用空间。](Attachments/kvcache-compression-papers/kivi-storage.svg)](Attachments/kvcache-compression-papers/kivi-storage.svg)
+[![Estimated live KV bytes over the first 512 positions. Every 128th append converts the key buffer in one batch. The value window stays full after the first 128 tokens.](Attachments/kvcache-compression-papers/kivi-storage.svg)](Attachments/kvcache-compression-papers/kivi-storage.svg)
 
-图中横轴走到 256，缓存反而比 255 个 token 时更小。到了几万 token，曲线上的这些小台阶已经很难看见，分组参数却仍占已量化部分的三分之一。缩小分组能减轻离群值的影响，代价会跟着每一组留在显存里。
+The step from 255 to 256 takes the cache from 18.93 MiB down to 12.50 MiB. A profiler that samples only at multiples of 128 misses every local maximum. Across the next 1,024 appends after our 32K prompt, the largest [post-append footprint](#peak-live-bytes-during-generation) occurs at position 33,791. It is **804.93 MiB**, slightly larger than the 798.5 MiB at the end.
 
-如果可以事先知道一列的范围，能不能让新来的 K 也像 V 一样，写入时就确定自己的编号？
+Can we avoid waiting for a full group of keys and still protect the outlier channels? That depends on how predictable the range of a channel is across documents.
 
-## KVQuant 在旋转之前存下 Key
+## KVQuant and the cost of storing unrotated keys
 
-同一个模型读不同文档时，K 的大值常常还会出现在相同的通道里。[KVQuant 第 3.6 节](https://arxiv.org/pdf/2401.18079v6#page=6)利用了这种重复性。先让模型读一小批校准文本，给每层的每个 K 通道定好范围。上线后只要知道一个数来自哪一列，就知道该用哪套参数。V 的幅值更依赖当前 token，所以每来一行 V，就用这一行的数计算范围。
+[KVQuant, §3.6](https://arxiv.org/pdf/2401.18079v6#page=6) estimates a range for each key channel from calibration data. A new key can then use its column’s parameters immediately. Values vary more from token to token, so the encoder derives their parameters from each incoming row.
 
-这里有个容易漏掉的细节。平时为了让新 Query 拿到 K 就能做点积，缓存里存的往往是已经带上位置信息的 K。给不同位置的 K 加上位置信息，恰好会改变我们想利用的通道分布。
+For this to work, a channel that tends to be large during calibration should still be large when the server reads a new document. The position encoding can move that magnitude into another channel.
 
-### 同一个大值会落在哪一列
+### Does the rotation belong on the write or the read?
 
-旋转位置编码（RoPE）把向量的通道两两配对。取其中一对 $(x,y)$，位置 $i$ 对应的角度为 $\theta_i$，旋转后的坐标为
+Rotary position embedding (RoPE) rotates pairs of query and key coordinates through a position-dependent angle $\theta_i$. A key pair $(x,y)$ becomes
 
 $$
 (x\cos\theta_i-y\sin\theta_i,\;
  x\sin\theta_i+y\cos\theta_i).
 $$
 
-假设两个位置在旋转前都是 $(12,0)$。为方便计算，让第一个位置转 $0^\circ$，第二个转 $45^\circ$。前者不变，后者变成约 $(8.49,8.49)$。同一个旋转，从两个方向看有不同的结果。
+Take the same pair $(12,0)$ at two positions and rotate it by 0° and 45°. The resulting pairs are $(12,0)$ and approximately $(8.49,8.49)$. Down the second column, a constant zero has become a range from 0 to 8.49. Across the second row, the maximum has fallen from 12 to 8.49. A row containing otherwise small entries might now be easier to quantize.
 
-沿列看，第二列原本全是 0，现在要覆盖 0 到 8.49。沿行看，第二行原本有一个 12，现在最大的数只有 8.49。如果这一行的其他通道都很小，整行共用的量化间隔反而有机会缩短。旋转保持了向量的长度，量化器关心的却是组内的最大值和最小值。
+KVQuant tried both orders on LLaMA-7B. The entries below are WikiText-2 perplexities for uniform three-bit quantization. Lower is better. Both experiments group V by token. FP16 scores 5.68.
 
-KVQuant 用 LLaMA-7B 在 WikiText-2 上测了这两种情况。表中是 3 bit 均匀量化的困惑度（perplexity，PPL），越低越好。V 都按 token 量化，FP16 基线为 5.68。
-
-| K 的量化方式 | 先量化，读出后再旋转 | 先旋转，再量化 |
+| K grouping | Encode before RoPE | Encode after RoPE |
 |---|---:|---:|
-| [按通道，表 10](https://arxiv.org/pdf/2401.18079v6#page=18) | 6.23 | 7.05 |
-| [按 token，表 20](https://arxiv.org/pdf/2401.18079v6#page=25) | 14.68 | 10.87 |
+| [Per channel, Table 10](https://arxiv.org/pdf/2401.18079v6#page=18) | 6.23 | 7.05 |
+| [Per token, Table 20](https://arxiv.org/pdf/2401.18079v6#page=25) | 14.68 | 10.87 |
 
-这也解释了为什么 KVQuant 愿意在每次读 K 时再做旋转。它选的是第一行，旋转前的 K 更适合给每列固定一套刻度。代价在下一步解码时支付，GPU 要取出编号，还原数值，按原位置旋转，再和 Query 相乘。作者把旋转并进了读 K 的矩阵向量乘内核。
+The preferred order reverses with the grouping axis. KVQuant uses the first row. It stores unrotated keys, so every decode step must reconstruct each historical key and apply the rotation for its original position. The authors fuse that rotation into the key matrix–vector product. A benchmark of unpacking alone would miss this extra work.
 
-### 八个刻度应该放在哪里
+### Where should eight levels go?
 
-3 bit 一共可以选 8 个数。假如绝大多数值挤在零附近，只有极少数落在两端，等距划分会把好几个刻度留给几乎遇不到的数。KVQuant 把“这一组覆盖多大的范围”和“范围里面的八个点放在哪里”分开处理。
+Three bits still give us eight choices. If most entries cluster near zero, a uniform grid spends several of them on values that hardly occur. KVQuant normalizes each group to $[-1,1]$ and learns separate sets of reconstruction levels for K and V in each layer. The scale and offset map those shared levels back to the range of a particular column or row.
 
-先把每组正常值归一化到 $[-1,1]$。在校准集上收集这些数，为一层的 K 和 V 分别学习一张表。假设归一化后的样本为 $x_j$，重建点为 $c_1,\ldots,c_8$，目标可以简写为
+For normalized samples $x_j$ and levels $c_m$, the fitting problem has the form
 
 $$
 \min_{c_1,\ldots,c_8}\sum_j w_j\min_m (x_j-c_m)^2.
 $$
 
-如果权重 $w_j$ 都等于 1，这就是一维 k-means。样本密集的地方自然会得到更多重建点。[KVQuant 第 3.3 节](https://arxiv.org/pdf/2401.18079v6#page=5)还用 Fisher 信息矩阵的对角近似来估计模型损失对各元素的敏感度，并把归一化的尺度计入权重。两个样本出现得一样频繁时，改动后更容易影响损失的那个样本，对重建点的位置影响更大。
+With equal weights this is one-dimensional k-means. [KVQuant, §3.3](https://arxiv.org/pdf/2401.18079v6#page=5) uses a diagonal approximation to the Fisher information to estimate how sensitive the model loss is to each element. It also accounts for the scale used to normalize the group. A small miss in normalized units can become a large error in a high-magnitude channel.
 
-写入时，一个数找到最近的重建点，把它的编号存下来。读出时用编号查表，再恢复到该组的范围。这样即使不同通道的实际幅值相差几十倍，也能共用一张归一化的非均匀码表。
+The weights make a measurable difference. In [Table 11](https://arxiv.org/pdf/2401.18079v6#page=19), the uniform three-bit grid scores 6.23 on LLaMA-7B. Unweighted k-means makes perplexity worse at 6.84. Fisher weighting brings it to 6.01, and including the channel scales gives 5.94. Here the choice of fitting objective matters more than the freedom to move the eight levels.
 
-### 单独存 1% 的离群值要花多少钱
+### How expensive is the last 1%?
 
-还记得 $[0,1,2,12]$ 里的 12 吗？如果希望精确表示 12，就得为它留一个刻度。如果把 12 和它的位置单独记下来，四个刻度就都可以留在 0 到 2 之间。
+Return to the 12 in $[0,1,2,12]$. Store it separately with its index and the entire grid is available to the other three values. KVQuant sets outlier thresholds per key channel and per value token. It calibrates the former offline and computes the latter online. It also keeps the first token in FP16 because that position often attracts substantial attention even when it carries little semantic content.
 
-KVQuant 给 K 的每一列、V 的每一行分别定上下阈值。超出范围的元素另存为高精度稀疏数据，剩下的值用低位编号密集存放。K 的阈值可以跟通道范围一起离线校准，V 的阈值随新行计算。首个 token 容易吸收较大的注意力权重，作者把它保留为 FP16，校准时也把它单独拿出来。
+[Table 1](https://arxiv.org/pdf/2401.18079v6#page=7) pairs WikiText-2 perplexity on LLaMA-7B with a separate estimate of KV capacity at 128K positions. The FP16 reference is 5.68 and 64.0 GB in the paper’s units. The [capacity calculation](https://arxiv.org/pdf/2401.18079v6#page=22) includes sparse values and indices.
 
-[表 1](https://arxiv.org/pdf/2401.18079v6#page=7)同时给出了 LLaMA-7B 的 WikiText-2 困惑度和 128K 长度下的 KV 容量估算。这里沿用原表的 GB 标注，FP16 一行为 64.0 GB。
-
-| 每个编号 | 不单存离群值的 PPL | 单存 1% 后的 PPL | KV 容量变化 | 相对 FP16 的压缩倍数 |
+| Code | Dense PPL | PPL with 1% sparse | KV size | FP16 / KV |
 |---|---:|---:|---:|---:|
-| 4 bit | 5.72 | 5.69 | 16.0 → 17.3 GB | 3.7× |
-| 3 bit | 5.87 | 5.75 | 12.0 → 13.3 GB | 4.8× |
-| 2 bit | 7.23 | 6.01 | 8.0 → 9.3 GB | 6.9× |
+| 4 bits | 5.72 | 5.69 | 16.0 → 17.3 GB | 3.7× |
+| 3 bits | 5.87 | 5.75 | 12.0 → 13.3 GB | 4.8× |
+| 2 bits | 7.23 | 6.01 | 8.0 → 9.3 GB | 6.9× |
 
-三行都多花了约 1.3 GB。4 bit 时，这笔空间换回了 0.03 的 PPL，2 bit 时换回了 1.22。名义位宽越低，每个被离群值占去的刻度就越贵。
+Each row spends about 1.3 GB on the exception path. That buys a 0.03 reduction in perplexity at four bits and 1.22 at two bits. Giving up a level to a rare value is much more expensive when there are only four to start with.
 
-稀疏部分还要付一次计算成本。以 V 为例，把它写成稠密近似 $V_d$ 和稀疏修正 $E$ 之和，输出就是 $p^\top V_d+p^\top E$。第二项只涉及很少的数据，却得先读出位置，再去找对应的权重。原本连续的乘加被拆成了许多长短不同的小段。
+Now consider a read. Write the value matrix as a dense approximation $V_d$ plus a sparse correction $E$. The kernel needs both $p^\top V_d$ and $p^\top E$. For the second product it must load indices, find the corresponding entries and distribute uneven amounts of work across threads. The [implementation in Appendix R](https://arxiv.org/pdf/2401.18079v6#page=25) stores sparse K by column and sparse V by row in their respective multiplication layouts, so each incoming token can append to the end of both structures.
 
-[![A6000 上 Llama-2-7B-32K 的 4 bit 内核耗时。每条彩色横条都计入了新数据的打包、稠密计算和 1% 离群值的稀疏计算。](Attachments/kvcache-compression-papers/kvquant-latency.svg)](Attachments/kvcache-compression-papers/kvquant-latency.svg)
+[![KVQuant on an A6000 with Llama-2-7B-32K. Each colored bar includes packing, the dense four-bit product and the sparse correction for 1% of elements.](Attachments/kvcache-compression-papers/kvquant-latency.svg)](Attachments/kvcache-compression-papers/kvquant-latency.svg)
 
-看 [KVQuant 表 22](https://arxiv.org/pdf/2401.18079v6#page=26)中 16K 的 V。处理稠密部分花了 62.0 微秒，处理 1% 的稀疏部分又花了 58.2 微秒。计入打包后，论文报告的总耗时为 124.5 微秒，仍短于 FP16 的 203.7 微秒。[^timing]把“1% 的元素”直接当成“1% 的计算时间”，就会漏掉近一半的耗时。
+In [Table 22](https://arxiv.org/pdf/2401.18079v6#page=26) the 16K value product spends 62.0 microseconds on the dense part and **58.2 microseconds on the sparse 1%**. The reported total including packing is 124.5 microseconds, down from 203.7 for FP16.[^timing] Even this small fraction of exceptions takes nearly half the time. How much work would remain if every element used an ordinary four-bit integer?
 
-## QServe 为什么把 KV 从 8 bit 改成 4 bit 后反而变慢了？
+## Why did QServe’s first KV4 kernel slow down?
 
-先把稀疏计算拿掉，回到最简单的整数。一个字节正好装下两个 4 bit 的数。与 8 bit 相比，编号占用的字节数减半，GPU 要做的第一件事却是把这两个数拆开。
+[QServe, §5.3 and Table 1](https://arxiv.org/pdf/2405.04532v3#page=10) starts with TensorRT-LLM’s KV8 decode attention kernel. The authors replace static, per-tensor eight-bit accesses with dynamic, per-head four-bit ones. This changes both the payload and the handling of quantization parameters. On A100 the first implementation loses at every length below.
 
-[QServe 第 5.3 节和表 1](https://arxiv.org/pdf/2405.04532v3#page=10)从 TensorRT-LLM 的 KV8 解码内核出发，把整张张量共用静态参数的 8 bit 缓存，换成按头动态确定参数的 4 bit 缓存。下面是 A100 上一次注意力内核的耗时。
-
-| 序列长度 | KV8 | 直接改成 KV4 | QServe 优化后的 KV4 |
+| Sequence length | KV8 | Initial KV4 | Optimized KV4 |
 |---:|---:|---:|---:|
 | 128 | 0.09 ms | 0.10 ms | 0.07 ms |
+| 256 | 0.14 ms | 0.16 ms | 0.11 ms |
 | 512 | 0.23 ms | 0.27 ms | 0.16 ms |
 | 1,024 | 0.42 ms | 0.48 ms | 0.28 ms |
 | 1,536 | 0.62 ms | 0.69 ms | 0.41 ms |
 
-1,024 个位置时，第一次改写慢了约 14%。优化后的 KV4 又把延迟从 0.48 ms 降到了 0.28 ms。要理解这 0.20 ms 的差距，可以试着把读一个字节的过程写出来。
+At 1,024 positions the change adds 14% to kernel latency. On L40S the authors report a 1.7× speedup for the initial implementation. The same unpacking work consumes a different fraction of the time available while waiting for memory on the two GPUs.
 
-### 一个字节拆成两个数
+### Two numbers in a byte
 
-假设读到的字节是 `0xD3`。低四位是 3，高四位是 13。如果本组的整数零点为 8，步长是 0.25，两个浮点数就是 $-1.25$ 和 $1.25$。下面用标量写出一次点积里的这几步。
+Suppose a load returns `0xD3`. The low four bits encode 3, the high four encode 13. With an integer zero point of 8 and a scale of 0.25, the two reconstructed values are $-1.25$ and $1.25$. Here is the scalar work behind two terms of a dot product.
 
 ```cpp
 uint8_t packed = load_from_memory();
 int q0 = packed & 0x0F;
 int q1 = (packed >> 4) & 0x0F;
 
-float x0 = float(q0);
-float x1 = float(q1);
-x0 = (x0 - zero) * scale;
-x1 = (x1 - zero) * scale;
-
-score += query0 * x0;
-score += query1 * x1;
+float x0 = (float(q0) - zero) * scale;
+float x1 = (float(q1) - zero) * scale;
+score += query0 * x0 + query1 * x1;
 ```
 
-最后一行才是原本要算的点积。按论文对朴素实现的估算，掩码、移位、类型转换、减法和乘法合计约 5 次操作才能还原一个数。每读 1 字节有两个数，仅反量化就要约 10 次操作。论文估算的 A100 FP32 CUDA Core 算力与带宽之比为 9.8 次操作每字节。数据还没来得及参加点积，处理数据的算术单元就可能已经跟不上显存了。
+QServe estimates about five arithmetic and logic operations per element for masking, shifting, converting, subtracting and multiplying. At two elements per byte, unpacking alone costs roughly ten operations per payload byte. The authors put the A100 FP32 CUDA core roofline crossover at 9.8 operations per byte. The arithmetic units can run out of capacity before the kernel gets to the dot product.
 
-QServe 利用 FP16 的编码来减少转换。举个例子，FP16 在 $[1024,2048)$ 内相邻两个数正好相差 1。把 3 写进表示 1024 的尾数低位，得到的浮点数就是 1027。构造好这样的数，再把多出来的 1024 和零点一起扣掉，就能绕开逐个整数转浮点的步骤。实际内核将多个数打包处理，论文把反量化的操作数降到了每元素约 2 次。[^fp16]
+One way to avoid individual integer conversions uses the spacing of FP16 numbers. Between 1,024 and 2,048, adjacent representable numbers are one unit apart. Insert the bits for 3 into the low mantissa bits of FP16 1,024 and the result represents 1,027. The bias of 1,024 can be removed along with the zero point. Packed bit operations let the kernel handle several elements at once.[^fp16]
 
-作者同时把内核中的浮点运算改用 FP16，并简化地址计算、提前读取 scale 和零点。两版 KV4 都把反量化放在注意力内核里。线程拿到一小块数据，就在寄存器里还原并参与乘加。相比先把整份缓存解压到显存，这样省掉了一次完整浮点缓存的写回和读取。KIVI 的量化矩阵乘、KVQuant 的查表内核也利用了这种局部性。
+QServe reports about two operations per element for its optimized conversion. It also uses FP16 arithmetic, simplifies address calculations and prefetches scales and zero points. The resulting 1,024-position kernel takes 0.28 ms. Both KV4 implementations dequantize inside attention. Fusion saves a round trip through HBM for an expanded tensor, but the instructions that run inside the fused kernel still matter.
 
-### 为什么这次又可以给整个头用一套刻度
+### How does one scale per head survive the outlier channels?
 
-把一个头内某个 token 的所有 K 通道放在一起，KIVI 遇到的大值通道又会拉宽量化范围。QServe 改了写入前的数值。设某个通道的 K 比其他通道大很多，把它除以 8，再把 Query 对应的通道乘以 8，点积中这一项恰好不变。
-
-把各通道的缩放系数排成对角矩阵 $\Lambda$，就得到 [SmoothAttention](https://arxiv.org/pdf/2405.04532v3#page=6) 的等式
+KIVI isolated large key channels. QServe instead makes them smaller before encoding. Divide one key channel by eight and multiply its query channel by eight. The contribution to the dot product stays the same in exact arithmetic. Written with a diagonal matrix of channel scales, [SmoothAttention, Equations 7–9](https://arxiv.org/pdf/2405.04532v3#page=6) uses
 
 $$
 (Q\Lambda)(K\Lambda^{-1})^\top=QK^\top.
 $$
 
-QServe 给缓存中的 K 只留 4 bit，当前的 Query 仍用浮点数，放大后的幅值由 Query 承担。前面说过，RoPE 会混合两个通道。如果先把横轴拉长 8 倍再转 $90^\circ$，效果就和先旋转再拉长横轴不同。让一对通道共用同一个系数，相当于把整个平面等比例放大，旋转和缩放就能交换次序。于是缩放可以提前并进 Q、K 的投影权重，每步少启动一次内核。
+The floating-point query can accommodate the larger magnitude. The compressed key now shares its range more evenly across channels. To fold this transformation into the projection weights, the scales must commute with RoPE. Stretching just the horizontal axis before a 90° rotation gives a different result from stretching it afterward. Scaling both axes of each rotary pair equally fixes the problem.
 
-[Llama-2-7B 的消融实验](https://arxiv.org/pdf/2405.04532v3#page=14)里，把已经做过旋转、平滑和裁剪的 W4A8KV8 换成 KV4，WikiText-2 困惑度从 5.66 升到 5.80。加上 SmoothAttention 后回落到 5.75。这张图同时测了 L40S 上的服务吞吐量。改用 KV4 后，吞吐量从 1,538 升到 2,254 token/s，加入 SmoothAttention 后保持在 2,254 token/s。这里的平滑主要换回了精度。
+[Figure 16](https://arxiv.org/pdf/2405.04532v3#page=14) separates the quality effect from the throughput change on Llama-2-7B. With the weight transformations in place, moving from KV8 to KV4 raises WikiText-2 perplexity from 5.66 to 5.80 and L40S throughput from 1,538 to 2,254 tokens/s. Adding SmoothAttention brings perplexity back to 5.75 at the same reported throughput.
 
-### W4A8KV4 里两个 4 的去向
+### The two fours in W4A8KV4
 
-W4 指模型权重在显存里用 4 bit，A8 指线性层的输入激活用 8 bit，KV4 指历史 K 和 V 用 4 bit。读出权重和读出缓存时，数据会走向两种不同的乘法。
+The first four describes stored weights. The second describes stored KV. They feed different arithmetic units.
 
-| 位置 | 从显存读取 | 在哪里恢复尺度 | 主要计算 |
+| Operation | Loaded from HBM | Reconstructed operand | Compute |
 |---|---|---|---|
-| 线性层 | INT4 权重 | 先在寄存器恢复成 INT8 权重 | INT8 Tensor Core 乘法，INT32 累加 |
-| 解码注意力 | INT4 的 K、V | 取一块，在注意力内核里恢复成 FP16 | Query 与 K 点积，权重与 V 加权求和 |
+| Linear layer | INT4 weights | INT8 weights | INT8 Tensor Core products with INT32 accumulation |
+| Decode attention | INT4 keys and values | FP16 tiles | Query–key products and weighted sums of values |
 
-既然权重已经是 INT4，为什么还要恢复到 INT8，不能让激活也用 INT4，直接做 W4A4 乘法？假设一次点积被分成两组，整数部分和都是 10，两组对应的尺度分别是 1 和 4。真正的答案是 $10\times1+10\times4=50$。如果先把整数部分和加成 20，就丢掉了每组各贡献多少的信息。分组 W4A4 因此要在矩阵乘法的主循环里反复把部分和换回同一尺度。
+Why bother expanding a weight to eight bits? Suppose two groups in a dot product each give an integer partial sum of 10, with scales 1 and 4. The result is $10\times1+10\times4=50$. If the integer accumulator has already combined the two groups into 20, the information needed to recover 50 is gone. Grouped W4A4 therefore pays for scaling partial sums inside the main loop.
 
-[QServe 的渐进式分组量化](https://arxiv.org/pdf/2405.04532v3#page=5)先按输出通道把权重量化成 INT8，再把每组 INT8 压成 INT4。第二级使用整数尺度。为防止舍入后恢复出 128 这样超出 INT8 上限的值，作者把第一级的范围收窄到 $[-119,119]$。解码时先在权重上撤销第二级缩放，恢复到同一通道共用的 INT8 刻度，就能跨组累加，最后才处理通道和激活的浮点尺度。
+[QServe’s progressive group quantization](https://arxiv.org/pdf/2405.04532v3#page=5) first quantizes a weight channel to INT8, then compresses groups of those integers to INT4 using integer scales. It restricts the first stage to $[-119,119]$ to leave room for rounding on reconstruction. Restoring each group to the channel’s INT8 scale before multiplication lets the Tensor Cores accumulate across groups. The floating-point channel and activation scales can wait until the end.
 
-这里有一个可以继续追问的地方。既然反量化的目的只是算出点积，能不能把点积先算好，等读到编号时直接取结果？
+For a key, the immediate consumer is a query. If many historical keys use the same few possible values, it might be cheaper to multiply the query by those possibilities once.
 
-## MILLION 如何用编号算出注意力
+## MILLION computes the dot products before reading the codes
 
-### 从一个数的码表到一小段向量的码本
+### One index for several coordinates
 
-KVQuant 的一个编号代表一个数。把相邻的两个数放在平面上，一个编号也可以代表平面上的一个点。比如两个通道的值总是很接近，样本就集中在平面的对角线附近。给每个通道各分 4 bit，会得到一张 $16\times16$ 的方格网，很多交点可能永远用不上。用 8 bit 给二维点编号，同样有 256 个选择，却可以把点沿着样本密集的斜带排开。
+KVQuant uses an index to represent one number. Imagine plotting two adjacent channels as a point in the plane. If their values tend to track each other, the samples form a narrow diagonal band. Four bits per coordinate give a $16\times16$ grid with many empty intersections. An eight-bit index can select any of 256 points placed along the band.
 
-[MILLION 第 III 节](https://arxiv.org/pdf/2504.03661v2#page=4)采用乘积量化（Product Quantization，PQ）。先用模型跑一批文本，采集真实的 K 和 V。把一个向量切成 $M$ 段，在每一段对应的子空间里单独做 k-means。训练结束，每段都有自己的聚类中心表，也叫码本。线上为新向量的每一段找最近的中心，写下编号。遇到离群值时，码本可以给这片区域单独安排几个中心，其他中心的位置仍由附近的样本决定。
+[MILLION, §III](https://arxiv.org/pdf/2504.03661v2#page=4) applies product quantization (PQ) to keys and values sampled from the model. Split each vector into $M$ subvectors and fit a separate k-means codebook for each subspace. At write time, find the nearest centroid in each codebook and store its index. Two subspaces with 256 centroids each give $256^2$ possible reconstructions from just $2\times256$ stored centroids. The full set of possible vectors is the Cartesian product of the smaller sets.
 
-为什么叫“乘积”？假设只切两段，第一段可以选 256 个中心，第二段也可以选 256 个中心。两段拼起来就有 $256^2$ 种可能，实际只训练和保存了 $2\times256$ 个中心。整条向量的候选集合是各段候选集合的笛卡尔积。
+For a 128-dimensional key, take 64 pairs and one byte per pair. That gives 64 bytes per key and another 64 per value. The indices alone would take 1 GiB for our prompt. A set of FP16 key centroids costs another $64\times256\times2\times2=65{,}536$ bytes. The indices grow with the sequence, while the same centroids can serve many positions.[^pq]
 
-继续用 128 维的头。每两维一段，每段用 8 bit 存编号。一个 Key 有 64 个编号，共 64 字节，Value 同样是 64 字节。算下来每个元素平均 4 bit，32K 请求的历史索引占 1 GiB。这个例子中，一套 K 码本若用 FP16 存中心，还要 $64\times256\times2\times2=64$ KiB。码本可以给许多位置复用，索引则随序列长度一起增长。[^pq]
+### Building a table for one query
 
-### 让 Query 先去查码本
+Shrink the example to $q=(2,1,1,-1)$ and two subspaces. Each has two centroids. Compute the dot product of each query slice with each candidate.
 
-把例子缩到四维。设 $q=(2,1,1,-1)$，前后各两维为一段。下表给每段各列出两个候选中心，同时把这一步的 Query 和它们的点积算出来。
-
-| 编号 | 第一段的中心 | 与 $(2,1)$ 点积 | 第二段的中心 | 与 $(1,-1)$ 点积 |
+| Index | Centroid A | Dot with $(2,1)$ | Centroid B | Dot with $(1,-1)$ |
 |---:|---|---:|---|---:|
 | 0 | $(1,0)$ | 2 | $(0,1)$ | −1 |
 | 1 | $(1,2)$ | 4 | $(3,1)$ | 2 |
 
-历史中有个 Key 存的是 $(1,0)$。先从第一段的第 1 号取出 4，再从第二段的第 0 号取出 $-1$。两数相加得到 3，除以 $\sqrt4$，注意力分数为 1.5。直接展开成 $(1,2,0,1)$ 和 $q$ 点积也得到相同结果。
+A key stored as the pair of indices $(1,0)$ selects 4 from the first table and $-1$ from the second. Its scaled score is $(4-1)/\sqrt4=1.5$. Expanding the key to $(1,2,0,1)$ and taking the dot product gives the same answer.
 
-如果还有一万个 Key 的第一段都选了第 1 号，它们都能复用刚才算出的 4。令 $C_m[j]$ 表示第 $m$ 段的第 $j$ 个中心，$u_{im}$ 是位置 $i$ 在该段存的编号。把上面的过程写成公式就是
+Every other key with first index 1 reuses that 4. If $C_m[j]$ is centroid $j$ in subspace $m$ and $u_{im}$ is the stored index at position $i$, the computation is
 
 $$
 D_m[j]=q_m^\top C_m[j],\qquad
-\hat s_i=\frac{1}{\sqrt d}\sum_{m=1}^M D_m[u_{im}].
+\hat s_i=\frac{1}{\sqrt d}\sum_m D_m[u_{im}].
 $$
 
-码本训练一次就可以反复使用，点积表 $D$ 得随 Query 重新生成。刚才 128 维的例子每步先要填 $64\times256=16{,}384$ 个表项。序列只有 128 行时，每段最多用到一半的表项。到了 32K 行，平均每个表项会被查 128 次。长上下文给了这次预计算更多被复用的机会。
+The codebooks persist across steps. The table $D$ belongs to one query. In our 128-dimensional example that query needs $64\times256=16{,}384$ entries, or 32 KiB if held in FP16. With 128 historical positions, at most half the entries in each subspace can be used. At 32K positions the average entry serves 128 lookups. The costs that remain per position include reading the indices, gathering table entries and summing them.
 
-### 为什么 V 还要查向量
+### Values and newly generated tokens
 
-算 K 时，所有位置都拿同一个 Query 去做点积。算 V 时，每个位置乘的是自己的 $p_i$。沿着刚才的编号走下去，V 的编号查出来的仍是一小段向量，线程取出中心后乘上该位置的概率，累加到对应的输出维度。
+All keys share a query. Each value gets its own probability $p_i$. On the value side, the kernel looks up a centroid vector, multiplies it by that position’s probability and accumulates the result into the corresponding output coordinates.
 
-新 KV 又带来一次找最近中心的开销。[MILLION 图 5](https://arxiv.org/pdf/2504.03661v2#page=5)把这个工作交给低优先级的 CUDA 流，攒一批再编码。主计算流先用已有索引处理历史，再用完整精度处理还没编码的近期数据。两边分别保存局部最大分数、归一化分母和加权和，最后用同一个分母合并。具体算法见[文末的分块计算](#分两段算注意力为什么不能直接相加)。
+Finding the nearest centroid for a new key and value also takes work. [MILLION, Figure 5](https://arxiv.org/pdf/2504.03661v2#page=5) puts batched encoding on a lower-priority CUDA stream. The main stream attends to the indexed history and a recent buffer of full-precision rows. [Online softmax](#combining-attention-over-two-regions) combines both regions under one normalization. The recent buffer lets attention proceed while the encoder catches up.
 
-[论文表 IV](https://arxiv.org/pdf/2504.03661v2#page=6)在 A40 上用 Llama-2-7B 生成 100 个 token，测量平均每个输出 token 的时间（TPOT）。
+[Table IV](https://arxiv.org/pdf/2504.03661v2#page=6) reports average time per output token (TPOT) for 100 generated tokens with Llama-2-7B on an A40.
 
-| 输入长度 | FP16 | MILLION 4 bit | 两者耗时之比 |
+| Prompt | FP16 | MILLION 4-bit | FP16 time / MILLION time |
 |---:|---:|---:|---:|
 | 1K | 32.53 ms | 30.36 ms | 1.07× |
 | 4K | 42.04 ms | 34.05 ms | 1.23× |
 | 16K | 80.49 ms | 46.53 ms | 1.73× |
 | 32K | 132.97 ms | 63.41 ms | 2.10× |
 
-从 1K 到 32K，历史长度增至 32 倍，两种实现每步的时间差从 2.17 ms 扩大到 69.56 ms。图 7 把节省的时间分解到了注意力计算和追加 KV 时的张量拼接上，两者都会随历史增长而变贵。
+The gap grows from 2.17 ms to 69.56 ms. Figure 7 attributes savings to both attention and the tensor concatenation used to extend the cache. A paged server that already appends in place has less concatenation time to recover. I’d compare the attention kernels separately before using 2.10× in a capacity plan.
 
-压缩之后的回答质量如何？[表 II](https://arxiv.org/pdf/2504.03661v2#page=5)里，Llama-2-7B 的 WikiText-2 困惑度从 5.12 变成 5.21。作者又在[表 III](https://arxiv.org/pdf/2504.03661v2#page=6)里给 4 bit 的 MILLION 额外保留 1% 的浮点离群值，困惑度只从 5.21 降到 5.18。对这组码本而言，单独处理离群值能挽回的误差已经很小了。
+On WikiText-2, [Table II](https://arxiv.org/pdf/2504.03661v2#page=5) gives 5.12 perplexity for FP16 and 5.21 for four-bit MILLION. Storing 1% of outliers separately [brings 5.21 to 5.18](https://arxiv.org/pdf/2504.03661v2#page=6). For this codebook the small remaining gain has to pay for a second, sparse read path.
 
-前面几种方法都保留了合同里的每个位置，每次查询也仍要遍历整篇合同。如果第七条的日期只占一行，能否让其他行少占一些空间，甚至这一次就不去读它们？
+So far every position in the contract survives and full attention still visits each of them. The next decision is whether the model needs all those positions for the question at hand.
 
-## 如果只需要合同里的几行
+## Which rows can the server afford to forget?
 
-### 在什么时候决定保留哪个位置
+### Choosing survivors during prefill or decode
 
-最直接的办法是只保留最近的一个窗口。窗口向前滑动，老位置的 KV 就可以回收。可第七条很可能早已滑出窗口。要让一个很早出现的日期留下来，模型得有机会在它离开之前看出它的重要性。
+A sliding window keeps the latest rows and discards older ones as new tokens arrive. Clause seven may be long gone by the time the reader asks for the date.
 
-[H₂O](https://arxiv.org/pdf/2306.14048v2#page=5)给最近的位置留一部分空间，给历史上经常被关注的位置留另一部分。每生成一步，就把这一步分给各位置的注意力权重累积到各自的分数里。缓存满了，窗口以外累计得分低的条目优先被淘汰。一个很早出现、之后又被反复引用的定义，就有机会一直留下来。
+[H₂O](https://arxiv.org/pdf/2306.14048v2#page=5) reserves some slots for recent tokens and others for positions that have repeatedly attracted attention. Each step adds the attention received by a position to its accumulated score. When space runs out, low-scoring entries outside the recent window can be evicted. A definition near the beginning that later clauses cite repeatedly can survive a long generation.
 
-如果问题紧跟在合同末尾，模型在 prefill 结束之前已经读到了“交付日期”这几个字。[SnapKV 第 5 页的伪代码](https://arxiv.org/pdf/2404.14469v2#page=5)用提示词末尾的一小段作为观察窗口。对每个头，把窗口中各个 Query 给前面每个位置的权重加起来，再沿序列做一维池化，让高分位置附近的一小段文字也有机会留下。选出预算内得分最高的历史位置，把对应的 K 和 V 一起取出，接上完整观察窗口，交给后续解码。
+If the question follows the contract, the end of the prompt already tells us something about the reader’s interests. [SnapKV’s pseudocode](https://arxiv.org/pdf/2404.14469v2#page=5) takes an observation window at the end of the prompt. For each head, sum the attention that queries in that window assign to each earlier position. Pool the scores along the sequence so neighbors of a high-scoring token have a chance to survive. Gather the top positions and append the intact observation window.
 
-假设原文有 32K，预算是 4,096 行，观察窗口占 128 行。SnapKV 可以从前面的内容里选 3,968 行。按最初的 FP16 算例，整理后的提示词缓存只占 512 MiB。这个数字和开头 K2V2 的纯编码大小刚好相同。K2V2 给每个数两位，全部位置都在。SnapKV 留下的数仍是 FP16，但每个头只有八分之一的位置还能被直接查到。
+Give each head 4,096 slots and use 128 of them for observation. That leaves room for 3,968 earlier positions. With our model, the retained FP16 prompt takes **512 MiB**. That is exactly the payload of two-bit codes for all 32K positions. One layout preserves eight times as many positions. The other gives every surviving element eight times as many bits.
 
-到了第二轮，读者改问附录里的违约金。上一轮没留下的那段附录，可能恰好是现在最需要的部分。
+Now the reader asks about late fees. If the first question led a head to discard the appendix, that head has no stored key for the new query to score there. The server would need another copy or a way to recompute the missing state. The [single-row eviction calculation](#the-cost-of-deleting-one-row) shows why even a good estimate of the next attention weight is only part of the decision.
 
-### 暂时不读一页，和把这一页删掉
+### Skipping a page for one query
 
-[Quest](https://arxiv.org/pdf/2406.10774v1#page=4)把选择推迟到当前的 Query 出现之后。它保留完整历史，把相邻位置装进页。每页另外存两条短向量，分别记录 K 在各通道上的最小值 $m_j$ 和最大值 $M_j$。
-
-给定 $q$，只读这两条向量，就能给页内任意 Key 的点积算出一个上界
+[Quest](https://arxiv.org/pdf/2406.10774v1#page=4) can change its selection with every query. It keeps the history and records each page’s minimum and maximum key coordinate, $m_j$ and $M_j$, for every channel $j$. For any key $k_i$ on that page,
 
 $$
-q^\top k_i\leq U(q)=\sum_{j=1}^d\max(q_jm_j,q_jM_j).
+q^\top k_i\leq U(q)=\sum_j\max(q_jm_j,q_jM_j).
 $$
 
-例如一页里只有 $(3,0)$ 和 $(0,3)$ 两个 Key。查询 $(1,1)$ 时，上界是 6，实际两个点积都只有 3。上界把来自不同行的两个最大值凑到了一起，所以可能偏松。Quest 用它给页排序，在选中的页上再做完整注意力。下一步换个 Query，第七条和附录的排名就可以对调。
+The maximum handles either sign of $q_j$. If the page contains just $(3,0)$ and $(0,3)$ and the query is $(1,1)$, the bound is 6. Both actual dot products are 3. The bound can combine extrema from different rows, so a page with a high bound can disappoint.
 
-若查询某一层、某一头时只选 4,096 行，就有机会把这一步读取的 KV 向量减到八分之一。显存里仍然要放下 32K 行和每页的摘要。对于一张已经装不下下一份合同的 GPU，单靠这一步省出的读取量还接不进新请求。
+Quest ranks pages by this estimate and computes attention on the selected pages. For a head reading 4,096 of 32,768 positions, the selected KV payload falls to one eighth, plus the cost of reading summaries and selecting pages. The next query can bring the appendix back. The full 4 GiB history and its summaries still need storage, so this optimization alone cannot admit our request.
 
-## DiffKV 怎样把省下来的显存分给下一条请求
+## How DiffKV returns memory to the scheduler
 
-### 给一个位置留多少位
+### Spending more bits on a key than on its value
 
-如果一个位置将来有可能用到，又不值得一直留在最高精度，量化和淘汰之间还有一种选择。可以先少给它几位，等看到更多查询再决定是否丢弃。
+Suppose an old row may matter again but rarely attracts attention. We could keep it at lower precision before deciding to evict it. Which half of the row should get the extra bits?
 
-[DiffKV 图 8](https://arxiv.org/pdf/2412.03131v3#page=10)先做了一组总位数相同的对照。K8V4 和 K4V8 每对元素都用 12 bit。在 GSM8K 和 HumanEval+ 上，Qwen2.5-7B 把 8 bit 给 K 时，成绩接近 FP16。把 8 bit 给 V 时，两项成绩都跌到了接近零。K 决定一次查询把多少权重分给哪一行，一旦找错了位置，把那一行的 V 存得再精确也很难补回来。
+[DiffKV, Figure 8](https://arxiv.org/pdf/2412.03131v3#page=10) compares K8V4 with K4V8. Both spend 12 bits per pair of elements. On Qwen2.5-7B, K8V4 stays close to FP16 on GSM8K and HumanEval+, while K4V8 falls close to zero on both. Preserving an accurate value helps little if the query assigns its weight to the wrong row.
 
-于是 DiffKV 给重要位置用 K8V4，给次要位置用 K4V2，得分再低就删除。精度按请求、按 KV 头分别决定。同一份文件里，一个头可以保留大量条款，另一个头只需留下几处日期。
+DiffKV gives important positions K8V4, allows less important ones to use K4V2 and can drop low-scoring positions. Each request and each KV head gets its own allocation. One head can keep many clauses while another keeps a handful of references to dates.
 
-[第 4 节和算法 1](https://arxiv.org/pdf/2412.03131v3#page=6)说明了怎样做这个决定。对长度为 $N$ 的提示词，记第 $t$ 个 Query 给第 $i$ 个位置的注意力权重为 $p_{t,i}$。先看单个头，一个位置从后来者那里平均获得的权重是
+### When does a row change precision?
+
+For a prompt of length $N$, let $p_{t,i}$ be the probability that the query at position $t$ assigns to an earlier position $i$. [DiffKV, §4](https://arxiv.org/pdf/2412.03131v3#page=6) averages the attention a position receives from later queries,
 
 $$
 a_i=\frac{1}{N-i}\sum_{t=i+1}^N p_{t,i}.
 $$
 
-越早出现的位置，收到查询的机会越多。除以 $N-i$ 以后，就可以比较每次被查询时平均得到多少关注。多个 Query 头共享同一个 KV 头时，论文用最大值汇总相关头的分数。最近的 $W$ 个位置还没被查询几次，先统一给高精度，论文通常取 $W=64$。
+An early position has had more opportunities to collect votes. Dividing by $N-i$ accounts for that exposure. For queries sharing a KV head, DiffKV takes the maximum across the associated heads. The latest $W$ tokens have had few opportunities, so they stay at high precision. The paper typically uses $W=64$.
 
-第 $i$ 个查询如果把注意力均分给前 $i$ 个位置，每个位置就能分到 $1/i$。DiffKV 以这个数为参照，给窗口外的位置定两条阈值。高于 $\alpha_h/i$ 的用 K8V4，低于 $\alpha_l/i$ 的删除，中间的用 K4V2。两个系数由离线校准确定。进入 decode，每步只有一个位置从近期窗口里移出。算法用当前长度 $N$ 对应的阈值给它分档，再检查所进入那一档里得分最低的旧位置，看是否应降到低精度或被淘汰。
+A query attending uniformly to its first $i$ positions would assign each $1/i$. The prompt policy uses this as a reference. Outside the window, scores above $\alpha_h/i$ get K8V4, scores below $\alpha_l/i$ get evicted and the middle range gets K4V2.
 
-假设一个头里四分之一的位置用 K8V4，一半用 K4V2，剩下的四分之一删除。只算 K 和 V 的编号，每个原始位置平均占用 $0.25\times192+0.5\times96=96$ 字节。恰好和所有位置一律用 K4V2 一样。统一用 K4V2 保住了全部位置，混合精度则让四分之一的位置获得了双倍位数。两种选择的差异，要看下一次 Query 会落在哪里。
+During generation, one candidate leaves the window per step. Algorithm 1 compares it with thresholds based on the current length $N$. If it joins a tier, the policy also checks the lowest-scoring member of that tier for demotion or eviction. A step can therefore change the representation of an older row without reranking the entire history for a new allocation.
 
-### 少存了几个数，为什么还分不出一页显存
+The [calibration results in §7.2](https://arxiv.org/pdf/2412.03131v3#page=11) matter when interpreting the speedups. The authors disable the low-precision tier for Qwen2.5-7B. For QwQ-32B they use $\alpha_h=3$ and $\alpha_l=0$. Attention scores are nonnegative, so the latter setting rules out eviction by the low threshold. The largest throughput gain in the paper comes from a configuration that can keep every position.
 
-假如事先给每个位置预留 192 字节，把它改成 96 字节之后，空出的另一半散落在各自的槽里。下一个请求要分配一整页时，这些空洞很难用上。
+### From shorter rows to free pages
 
-[DiffKV 第 5 节](https://arxiv.org/pdf/2412.03131v3#page=7)把显存切成字节数相同的物理页。分配一页时再决定这一页装哪种精度。页里除了 K 和 V，还要放各自的量化参数，以及位置编号和重要性分数。低精度页能容纳更多位置。页表的一端顺序写高精度页号，另一端倒着写低精度页号，两边可以共用中间还空着的表项。
+Consider a head that keeps a quarter of its positions at K8V4, half at K4V2 and discards the rest. The average payload per original position is $0.25\times192+0.5\times96=96$ bytes, the same as K4V2 everywhere. If every row still occupies a 192-byte slot, those savings leave holes scattered through the allocation. A new request needs usable pages.
 
-看[论文图 6](https://arxiv.org/pdf/2412.03131v3#page=8)的八个 token。假设一页能装两个高精度位置或四个低精度位置。起初给 A、B 两个头各分四页，足够装下全部高精度数据。等 prefill 的分数出来，A 只需要一高一低两页，B 需要两高一低三页。
+[DiffKV, §5.2](https://arxiv.org/pdf/2412.03131v3#page=7) allocates fixed-size physical pages. Each page holds one precision tier and contains keys, values, their respective quantization parameters, scores and position IDs. More rows fit on a low-precision page. A head’s page table grows from both ends, with high-precision page IDs on the left and low-precision IDs on the right.
 
-[![页表中保留的是物理页号。两个头一共交还 6、7、11 三页，下一条请求可以立即使用这些页。](Attachments/kvcache-compression-papers/diffkv-pages.svg)](Attachments/kvcache-compression-papers/diffkv-pages.svg)
+In the [eight-token example in Figure 6](https://arxiv.org/pdf/2412.03131v3#page=8), a page holds two high-precision rows or four low-precision rows. Prefill initially reserves four pages for each of two heads. Once the scores are available, head A needs one page of each kind. Head B needs two high-precision pages and one low-precision page.
 
-回收还差一步。两个头都想把空闲页号写回 GPU 上的环形队列。假设队尾指向第 20 个槽，A 要归还 2 页，B 要归还 1 页。如果它们都从第 20 个槽开始写，就会互相覆盖。
+[![Head A releases pages 6 and 7. Head B releases page 11. The positions in the free list are consecutive even though the physical page IDs are not.](Attachments/kvcache-compression-papers/diffkv-pages.svg)](Attachments/kvcache-compression-papers/diffkv-pages.svg)
 
-对归还数量 $[2,1]$ 做一次不包含自身的前缀和，得到 $[0,2]$。A 从偏移 0 开始，把页号 6、7 写进槽 20、21。B 从偏移 2 开始，把页号 11 写进槽 22。最后队尾一次前进 3 格，走到数组末端就绕回开头。分配页面时用同样的方法从队首取走页号。前缀和算出来的是队列中的写入位置，物理页在显存里可以彼此相隔很远。
+Suppose the tail of the GPU’s circular free list points to slot 20. Both heads need to append their page IDs. An exclusive prefix sum over the counts $[2,1]$ gives offsets $[0,2]$. A writes pages 6 and 7 to slots 20 and 21. B writes page 11 to slot 22. Advance the tail by three, wrapping at the end of the array. Allocation works the same way from the front.
 
-生成阶段，某一档的页写满才按需取新页。论文实现在请求结束时统一归还该请求的页面。某一步刚淘汰一个位置，空出来的槽可以留给本请求继续用。
+This example also exposes a constraint on admission. **Prefill reserves eight pages before it returns three.** A server with only five free pages cannot run that allocation sequence just because the final state fits. During generation the implementation allocates pages as tiers fill and recycles the request’s pages at completion. A single eviction can free a slot for that request without freeing a page for another one.
 
-### 两种精度如何在同一次注意力里计算
+### Reading two tiers in one attention kernel
 
-[DiffKV 的内核](https://arxiv.org/pdf/2412.03131v3#page=9)先遍历高精度页，再遍历低精度页。处理 K 时，同一行的不同通道相乘后最终只留下一个分数，线程适合一次读入相邻的几个通道，边乘边加。处理 V 时，每个输出通道都要留一个累加器。沿通道一次展开太多，会同时占用很多寄存器。于是 V 改成沿 token 方向一次读入多个位置，让它们都往同一个输出分量上累加。
+[DiffKV, §6.2](https://arxiv.org/pdf/2412.03131v3#page=9) traverses high-precision pages first and then low-precision pages. The two products inside attention favor different layouts. For a key, a thread can load several adjacent channels, multiply by query elements and reduce them into one partial score. For a value, each output channel needs its own accumulator. Expanding too many channels at once raises register pressure. The kernel vectorizes value loads across tokens instead, so several loaded elements contribute to the same output channel.
 
-同一个头的两档位置仍然共同决定 softmax 的分母。序列特别长时，内核还可以把历史切成几段交给不同线程块，再合并各段结果。这和 MILLION 合并近期浮点数据、历史索引数据，用的是同一条数学性质。
+All tiers share one softmax denominator. Very long sequences can be partitioned across thread blocks and combined with the same reduction that MILLION uses for compressed and recent history.
 
-### 多出来的页面最后接进了多少请求
+### Where did the 5.4× throughput come from?
 
-[DiffKV 表 1](https://arxiv.org/pdf/2412.03131v3#page=13)里，Llama3-8B 做 GSM8K 时，KV 用量为 FP16 的 19.3%，得分从 76.3 变成 75.7。换成 HumanEval+，同一模型用了 27.6%，得分从 50.0 变成 48.0。输入和任务变了，各头愿意保留的历史也跟着变。
+[DiffKV, Table 1](https://arxiv.org/pdf/2412.03131v3#page=13) reports that Llama3-8B uses 19.3% of the FP16 KV memory on GSM8K and scores 75.7 against 76.3 for FP16. On HumanEval+ it uses 27.6% and scores 48.0 against 50.0. Even with the same checkpoint, the application changes how much history each head retains at each precision.
 
-服务端还要看这些页面能不能让更多请求同时运行。[图 17](https://arxiv.org/pdf/2412.03131v3#page=14)从 MATH 抽取 1,000 条序列，在 48 GB 的 L40 上对比 DiffKV 和 vLLM。模型权重都用 FP16。表中最后两列以各模型的 vLLM 结果为基准。
+For the throughput experiment, [Figure 17](https://arxiv.org/pdf/2412.03131v3#page=14) uses 1,000 sequences sampled from MATH on 48 GB L40 GPUs with FP16 weights. Each ratio uses vLLM on the same model as its baseline. The cap is the maximum generation length, and batch is the achieved batch size.
 
-| 模型 | GPU 数 | 最大生成长度 | 实际批大小 | 端到端吞吐量 |
+| Model | GPUs | Cap | Batch | Throughput |
 |---|---:|---:|---:|---:|
 | Llama3-8B | 1 | 4K | 2.4× | 2.0× |
 | Llama3-70B | 4 | 4K | 3.4× | 1.9× |
@@ -445,45 +430,65 @@ $$
 | Qwen2.5-32B | 2 | 8K | 5.3× | 5.2× |
 | QwQ-32B | 2 | 16K | 5.9× | 5.4× |
 
-最后一行，vLLM 平均同时跑 2.7 条请求，DiffKV 能跑 15.9 条。一次读入模型权重，可以为更多请求算出下一个 token。这是 5.4 倍吞吐量里很重要的一部分。要看固定一批请求能快多少，同一篇论文的图 15(b) 把批大小固定为 8，序列长度取 4,096，测得的整批推理加速为 1.4 到 1.6 倍。
+In the last row, the average batch grows from 2.7 requests to 15.9. A single weight read can now serve more queries. For the quality comparison on the same model and task, [Table 3](https://arxiv.org/pdf/2412.03131v3#page=13) reports a MATH score of 90.6 for both FP16 and DiffKV at 26.8% of the FP16 KV memory.
 
-## 回到第七条的交付日期
+For someone already waiting for an answer, the fixed-batch measurement is more relevant. In Figure 15(b), at batch eight and sequence length 4,096, the authors report a 1.4–1.6× speedup for one batch. The 5.4× number answers how much work a busy server finished when it could use the extra space.
 
-假设现在只剩 1 GiB 显存可以放那份 32K 合同的 KV。最初的 FP16 缓存要 4 GiB。表面上，给 K 和 V 各分 4 bit 就刚好够了。可这一算已经把全部空间都给了编号，连一个 scale 都没地方放。
+## Would I admit the contract?
 
-按前面 KIVI 的布局估算，774.5 MiB 可以把每个位置都留下来。若改用 SnapKV 保留 4,096 行，512 MiB 就可以让选中的位置保有原来的数值。要是下一问很可能换到附录，前一种选择还有机会直接查到原文各处的 KV。若服务只接收一个已经写明条款编号的问题，后一种选择就有机会把接下来每一步的读取量也一起降下来。
+I’d start with KIVI’s two-bit layout for the two-turn request. Its estimated peak of 804.93 MiB leaves **219.07 MiB** for page rounding, reserved buffers and any temporary allocations charged to this request. One extra FP16 copy of a layer’s 32K history takes 128 MiB. If two such copies overlap with the packed cache, the request exceeds its budget.
 
-同样是第七条，K 量化得太粗，模型可能把权重分给了另一条日期。V 量化得太粗，模型可能找对了行，取回的内容却发生了变化。若这一行在上一轮就被淘汰了，下一次查询连分数都没机会给它。这也是为什么我会把两个问题连着问。两位编码够不够用，取决于它和哪些数共用一套刻度。值不值得把这一行压到两位，还得看省出的空间，能不能让模型在下一轮仍然查得到那份附录。
+I’d check the high-water mark during prefill, a buffer flush and the longest allowed decode. In a paged server I’d count the blocks reserved in the KV pool and the temporary bytes outside it. A pool that was allocated at startup can fill up without any change in process-level GPU memory. If the reservation fits and the model passes the retrieval test, I’d admit the request.
 
-## 技术附录
+For a single question, keeping 4,096 selected FP16 rows also deserves a look. With another 1,024 FP16 rows for generation, that would take 640 MiB after selection. The second turn changes the choice because any row dropped during prefill is unavailable to a new query.
 
-### 怎样复算带浮点窗口的容量
+What would make me reject two bits even if the request fits? In [KIVI, Table 8](https://arxiv.org/pdf/2402.02750v2#page=14), the Llama-3-8B-Instruct LongBench average moves from 45.21 to 44.37, but the code completion score on LCC falls from 57.00 to 50.84. Four bits brings LCC back to 57.36. An average across tasks would tell a code completion service very little about the loss its users would see.
 
-设 $f$ 是浮点位宽，每 $G$ 个数共用 $m$ bit 的参数，低位编号占 $r$ bit。对能完整分组的区域，每个数平均占 $\beta=r+m/G$ bit。KIVI 的例子中，$f=16$、$G=32$、$m=32$、$r=2$，所以 $\beta=3$。
+For the contract, I’d ask for the delivery date and then the late fee in the same session. I’d run the same pair with FP16, check both answers against the clauses and record any prefix recomputation on the second turn. If the server has to reread the document, the reader pays for that work while waiting for the first word of the second answer.
 
-刚完成一次写入时，K 和 V 留在浮点区的行数分别是 $r_K=T\bmod R$ 和 $r_V=\min(T,R)$。把每一行先按低精度计，再补回浮点区多占的位数，一条请求的总字节数为
+## Technical appendices
+
+### Peak live bytes during generation
+
+Let $f$ be the floating-point width, $r$ the code width, and $m$ the metadata bits per group of $G$ elements. Each packed element costs $\beta=r+m/G$ bits on average. Our KIVI example uses $f=16$, $r=2$, $m=32$ and $G=32$, so $\beta=3$.
+
+Immediately after an append and any resulting flush, the FP16 row counts are $r_K=T\bmod R$ and $r_V=\min(T,R)$. Count all rows as packed, then restore the extra bits for the floating-point rows.
 
 $$
 M(T)=\frac{L H_{KV} d}{8}
 \left[2T\beta+(r_K+r_V)(f-\beta)\right].
 $$
 
-代入 $T=32{,}768$，$r_K=0$、$r_V=128$。每行 V 跨层共有 $32\times8\times128=32{,}768$ 个数，保留 128 行需要补 $128\times32{,}768\times13/8=6.5$ MiB。若实现按整页预留，或给缓冲区一次分足 $R$ 行，分配器显示的容量还要按实际预留计算。
+For these dimensions, this short calculation reproduces the numbers in the admission decision.
 
-[KIVI 图 5](https://arxiv.org/pdf/2402.02750v2#page=8)测的是包含模型权重的峰值显存和吞吐量。作者在一张 80 GB A100 上用 Llama-2-7B 跑基于 ShareGPT 构造的负载，平均输入 161 个 token，输出 338 个。论文报告的峰值显存压缩倍数为 2.6×，可容纳的批大小最高为原来的 4 倍，吞吐量达到 2.35 至 3.47 倍。拿 81.25% 去估计整卡节省量，就等于把模型权重和近期浮点窗口也按每元素 3 bit 算了。
+```python
+def live_mib(t):
+    fp_rows = t % 128 + min(t, 128)
+    bits = 32 * 8 * 128 * (2 * t * 3 + fp_rows * 13)
+    return bits / 8 / 2**20
 
-### K 和 V 的误差怎样传到输出
+prompt = 32_768
+end = prompt + 1_024
+peak = max(range(prompt, end + 1), key=live_mib)
+print(peak, live_mib(peak))  # 33791 804.92578125
+```
 
-固定当前 Query，令 $\hat p_i$ 是量化 K 之后的权重，$\hat v_i=v_i+\delta v_i$。在保留全部位置的情况下，把两次输出相减，插入一项 $\sum_i\hat p_i v_i$，就能精确分开两种误差。
+An allocator may reserve both residual buffers at full capacity. If it also allocates the destination of a flush before releasing its source, their lifetimes overlap. To budget physical pages, round each independently allocated region up to its page size before summing. Two half-empty pages in separate pools still consume two pages.
+
+[KIVI, Figure 5](https://arxiv.org/pdf/2402.02750v2#page=8) measures peak memory including model weights and throughput on an 80 GB A100 with Llama-2-7B. The ShareGPT-derived workload averages 161 input and 338 output tokens. The paper reports a 2.6× reduction in peak memory, up to 4× the batch size and 2.35–3.47× the throughput. The 81.25% saving from $1-3/16$ applies only to our packed region. Weights and FP16 tails explain why a whole-device measurement answers a different question.
+
+### How key and value errors reach the output
+
+Fix the query. Write $\hat p_i$ for the probabilities after key quantization and $\hat v_i=v_i+\delta v_i$ for the reconstructed values. Add and subtract $\sum_i\hat p_i v_i$ to separate the two effects exactly.
 
 $$
 \hat o-o
 =\sum_i(\hat p_i-p_i)v_i+\sum_i\hat p_i\,\delta v_i.
 $$
 
-第一项描述同一批内容换了一套权重，第二项描述用这套新权重读到了有误差的内容。由于两套权重的和都是 1，第一项里的 $v_i$ 还可以换成 $v_i-o$。如果两处存的内容完全相同，在它们之间挪动权重并不会改变输出。
+Both probability vectors sum to one, so replacing $v_i$ by $v_i-o$ in the first term leaves it unchanged. Moving probability between identical values has no effect on the output.
 
-再令 $\delta s_i=q^\top\delta k_i/\sqrt d$。对 softmax 求微分，得到 $\delta p_i\approx p_i(\delta s_i-\sum_j p_j\delta s_j)$。代回上式，保留一阶项，有
+For a small key error $\delta k_i$, let $\delta s_i=q^\top\delta k_i/\sqrt d$. The softmax differential gives $\delta p_i\approx p_i(\delta s_i-\sum_j p_j\delta s_j)$. Keeping first-order terms gives
 
 $$
 \delta o\approx
@@ -491,24 +496,26 @@ $$
 +\sum_i p_i\,\delta v_i.
 $$
 
-这给了开头的例子一个更精确的解释。K 的误差如果恰好垂直于这一步的 Query，点积就不变。某一行 V 的误差则乘上该行的权重，直接传到输出中。下一步换了 Query，原来无关紧要的一个方向可能正好被用上。
+A key error orthogonal to this query leaves the score unchanged. A value error contributes in proportion to the weight on its row. The next query can be sensitive to an entirely different direction.
 
-### 删除一行后其余权重怎样变化
+### The cost of deleting one row
 
-假设只删除位置 $j$，其余分数和向量都不变。原来分给它的概率是 $p_j<1$，留下的位置要把各自的权重除以 $1-p_j$。重新归一化之后
+Remove position $j$ and hold the other scores and values fixed. If $p_j<1$, the remaining probabilities must each be divided by $1-p_j$. The new output and the change are
 
 $$
-o_{\rm keep}=\frac{o-p_jv_j}{1-p_j},\qquad
-o_{\rm keep}-o=\frac{p_j}{1-p_j}(o-v_j).
+\begin{aligned}
+o_{\rm keep}&=\frac{o-p_jv_j}{1-p_j},\\
+o_{\rm keep}-o&=\frac{p_j}{1-p_j}(o-v_j).
+\end{aligned}
 $$
 
-如果第七条和附录恰好写了相同的信息，两行的 V 也很接近，那么少看其中一行的影响可能很小。若附录后来改了日期，即使分数没变，删掉哪一行也会变得重要。历史分数可以帮我们估计下一次查询会给哪个位置较高的权重，至于这一行的内容能否被其他行替代，还取决于 $v_j$ 和 $o$ 相差多少。
+A frequently attended row can be cheap to remove when its value is close to the weighted average of the others. An attention score alone gives no estimate of that distance. This is one reason the same eviction budget can work well for repeated boilerplate and poorly for a single amendment.
 
-### 分两段算注意力为什么不能直接相加
+### Combining attention over two regions
 
-假设历史段有 100 行，近期段只有 1 行，所有分数都相等。历史段的 Value 全是 0，近期那一行为 1。各自做 softmax 后输出分别是 0 和 1。相加得到 1，平均得到 0.5，正确答案却是 $1/101$。
+Suppose the historical region has 100 rows, all with scalar value 0. The recent region has one row with value 1. All scores are equal. Independent softmaxes give local outputs 0 and 1. Adding them gives 1, averaging gives 0.5, and the correct answer is $1/101$.
 
-要合并两段，得把每一段分到多少权重也带出来。对任意一段 $A$，保存三个量
+For a region $A$, retain its maximum score, normalization sum and unnormalized weighted sum.
 
 $$
 \begin{aligned}
@@ -518,16 +525,16 @@ u_A&=\sum_{i\in A}e^{s_i-m_A}v_i.
 \end{aligned}
 $$
 
-另一段 $B$ 做同样的计算。取共同最大值 $m=\max(m_A,m_B)$，令 $w_A=e^{m_A-m}$、$w_B=e^{m_B-m}$，就有
+Compute the same quantities for $B$. Take $m=\max(m_A,m_B)$ and set $w_A=e^{m_A-m}$ and $w_B=e^{m_B-m}$. The merged output is
 
 $$
 o=\frac{w_Au_A+w_Bu_B}{w_A\ell_A+w_B\ell_B}.
 $$
 
-两个局部最大值只用来防止指数溢出。换回同一个参考点之后，分子可以相加，分母也可以相加。这就是 MILLION 能分开计算两段注意力的原因。KIVI 的情形更简单，它在切分 V 之前已经算好了全局权重，所以最后两个加权和可以直接相加。
+The two weights put the partial sums on the same exponential scale. This lets MILLION process the recent buffer while using a different kernel for the indexed history. In the KIVI example the probabilities already share a global denominator before the split for V, so its two weighted sums can be added directly.
 
-[^units]: 文中的 1K 个 token 按 1,024 个位置计算。1 KiB、1 MiB、1 GiB 分别是 $2^{10}$、$2^{20}$、$2^{30}$ 字节。容量算例只计一份 KV，没有跨请求共享前缀或跨设备复制。
-[^constant]: 若一组里的值完全相同，存下常数就足以重建这一组，实现时需单独处理零步长。文中把最小值 $a$ 存成浮点偏移，另一种常见写法用整数零点 $z$，按 $\hat x=(u-z)\Delta$ 还原。两种写法的偏移量单位不同。
-[^timing]: 图中条长按表 22 各分项绘制，右端数字取原表总耗时。V 在 2K 和 16K 时的分项之和分别为 22.0 和 124.3 微秒，原表总计分别为 22.1 和 124.5 微秒。
-[^fp16]: FP16 有 10 个显式尾数位。在指数为 10 的这段区间，最低一位的权重是 $2^{10-10}=1$。这里的 1027 用来说明位操作怎样替代类型转换，内核还会并行处理多个打包的数。
-[^pq]: [MILLION 第 5 页脚注 2](https://arxiv.org/pdf/2504.03661v2#page=5)列出的两组配置与所标的 3 bit、4 bit 顺序有出入。对 128 维向量，按式 (4) 中每段存一个编号计算，$(M,b)=(64,8)$ 是 $64\times8/128=4$ bit，$(32,12)$ 是 3 bit。文中的容量按编号长度计算，性能和困惑度沿用原表的方法名。
+[^units]: Here 1K means 1,024 tokens. A KiB, MiB and GiB contain $2^{10}$, $2^{20}$ and $2^{30}$ bytes. The 1 GiB budget covers the prompt and the first generation. A follow-up consumes a separate allocation for its new tokens. The example assumes a model that supports the full sequence, one copy of each KV head, no shared prefix and no sliding window. Reserving 1,024 cache appends covers the case where the last output token also enters the history for a subsequent turn.
+[^constant]: A constant group can store the common value and use zero codes. The formula assumes a nonzero range. The minimum $a$ is a floating-point offset. The integer zero point $z$ in the unpacking example uses code units, giving $\hat x=(u-z)\Delta$.
+[^timing]: Segment lengths use the component times in Table 22. Labels use its reported totals. For V at 2K and 16K the components sum to 22.0 and 124.3 microseconds, while the totals are 22.1 and 124.5.
+[^fp16]: FP16 has ten explicit fraction bits. In this interval the least significant bit has weight $2^{10-10}=1$. The example illustrates how the encoding works. The operation counts in §5.3 are the authors’ estimates for their kernel.
+[^pq]: [MILLION, page 5, footnote 2](https://arxiv.org/pdf/2504.03661v2#page=5) lists two configurations in an order inconsistent with the stated bit widths. With 128 dimensions and one $b$-bit index per subspace, $(M,b)=(64,8)$ gives $64\times8/128=4$ bits per element and $(32,12)$ gives three. The storage example uses that arithmetic. The timing and quality results use the paper’s row labels.

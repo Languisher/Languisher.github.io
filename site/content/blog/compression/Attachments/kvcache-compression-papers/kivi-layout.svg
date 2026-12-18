@@ -1,0 +1,150 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="518" viewBox="0 0 900 518" role="img" aria-labelledby="t d">
+<title id="t">KIVI groups and residual buffers</title><desc id="d">Keys group tokens in a column and values group channels in a row. At 130 positions, the packed regions end at positions 128 and 2, respectively.</desc>
+<rect width="900" height="518" fill="white"/>
+<g font-family="Arial, PingFang SC, Microsoft YaHei, sans-serif" font-size="21" fill="#142c40">
+<text x="58" y="39" text-anchor="start" font-size="25" font-weight="600" fill="#142c40">Keys</text>
+<text x="58" y="68" text-anchor="start" font-size="21" font-weight="400" fill="#536779">Group down one channel</text>
+<text x="240" y="105" text-anchor="middle" font-size="19" font-weight="400" fill="#536779">Channels →</text>
+<text transform="translate(44 190) rotate(-90)" text-anchor="middle" fill="#536779" font-size="19">Tokens</text>
+<rect x="58.00" y="119" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="94.00" y="119" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="130.00" y="119" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="166.00" y="119" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="202.00" y="119" width="33.00" height="21" fill="#08776e"/>
+<rect x="238.00" y="119" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="274.00" y="119" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="310.00" y="119" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="346.00" y="119" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="382.00" y="119" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="58.00" y="143" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="94.00" y="143" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="130.00" y="143" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="166.00" y="143" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="202.00" y="143" width="33.00" height="21" fill="#08776e"/>
+<rect x="238.00" y="143" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="274.00" y="143" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="310.00" y="143" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="346.00" y="143" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="382.00" y="143" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="58.00" y="167" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="94.00" y="167" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="130.00" y="167" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="166.00" y="167" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="202.00" y="167" width="33.00" height="21" fill="#08776e"/>
+<rect x="238.00" y="167" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="274.00" y="167" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="310.00" y="167" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="346.00" y="167" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="382.00" y="167" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="58.00" y="191" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="94.00" y="191" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="130.00" y="191" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="166.00" y="191" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="202.00" y="191" width="33.00" height="21" fill="#08776e"/>
+<rect x="238.00" y="191" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="274.00" y="191" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="310.00" y="191" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="346.00" y="191" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="382.00" y="191" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="58.00" y="215" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="94.00" y="215" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="130.00" y="215" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="166.00" y="215" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="202.00" y="215" width="33.00" height="21" fill="#08776e"/>
+<rect x="238.00" y="215" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="274.00" y="215" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="310.00" y="215" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="346.00" y="215" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="382.00" y="215" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="58.00" y="239" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="94.00" y="239" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="130.00" y="239" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="166.00" y="239" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="202.00" y="239" width="33.00" height="21" fill="#08776e"/>
+<rect x="238.00" y="239" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="274.00" y="239" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="310.00" y="239" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="346.00" y="239" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="382.00" y="239" width="33.00" height="21" fill="#e4ebee"/>
+<text x="497" y="39" text-anchor="start" font-size="25" font-weight="600" fill="#142c40">Values</text>
+<text x="497" y="68" text-anchor="start" font-size="21" font-weight="400" fill="#536779">Group across one token</text>
+<text x="679" y="105" text-anchor="middle" font-size="19" font-weight="400" fill="#536779">Channels →</text>
+<text transform="translate(483 190) rotate(-90)" text-anchor="middle" fill="#536779" font-size="19">Tokens</text>
+<rect x="497.00" y="119" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="533.00" y="119" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="569.00" y="119" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="605.00" y="119" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="641.00" y="119" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="677.00" y="119" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="713.00" y="119" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="749.00" y="119" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="785.00" y="119" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="821.00" y="119" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="497.00" y="143" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="533.00" y="143" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="569.00" y="143" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="605.00" y="143" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="641.00" y="143" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="677.00" y="143" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="713.00" y="143" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="749.00" y="143" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="785.00" y="143" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="821.00" y="143" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="497.00" y="167" width="33.00" height="21" fill="#286493"/>
+<rect x="533.00" y="167" width="33.00" height="21" fill="#286493"/>
+<rect x="569.00" y="167" width="33.00" height="21" fill="#286493"/>
+<rect x="605.00" y="167" width="33.00" height="21" fill="#286493"/>
+<rect x="641.00" y="167" width="33.00" height="21" fill="#286493"/>
+<rect x="677.00" y="167" width="33.00" height="21" fill="#286493"/>
+<rect x="713.00" y="167" width="33.00" height="21" fill="#286493"/>
+<rect x="749.00" y="167" width="33.00" height="21" fill="#286493"/>
+<rect x="785.00" y="167" width="33.00" height="21" fill="#286493"/>
+<rect x="821.00" y="167" width="33.00" height="21" fill="#286493"/>
+<rect x="497.00" y="191" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="533.00" y="191" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="569.00" y="191" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="605.00" y="191" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="641.00" y="191" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="677.00" y="191" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="713.00" y="191" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="749.00" y="191" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="785.00" y="191" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="821.00" y="191" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="497.00" y="215" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="533.00" y="215" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="569.00" y="215" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="605.00" y="215" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="641.00" y="215" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="677.00" y="215" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="713.00" y="215" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="749.00" y="215" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="785.00" y="215" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="821.00" y="215" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="497.00" y="239" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="533.00" y="239" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="569.00" y="239" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="605.00" y="239" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="641.00" y="239" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="677.00" y="239" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="713.00" y="239" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="749.00" y="239" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="785.00" y="239" width="33.00" height="21" fill="#e4ebee"/>
+<rect x="821.00" y="239" width="33.00" height="21" fill="#e4ebee"/>
+<line x1="27" y1="286" x2="873" y2="286" stroke="#dfe6ea" stroke-width="1.5" stroke-dasharray="none"/>
+<text x="35" y="325" text-anchor="start" font-size="24" font-weight="600" fill="#142c40">After 130 tokens</text>
+<rect x="377.00" y="307" width="23.00" height="19" fill="#08776e"/>
+<text x="409" y="324" text-anchor="start" font-size="21" font-weight="400" fill="#142c40">Packed K</text>
+<rect x="555.00" y="307" width="23.00" height="19" fill="#286493"/>
+<text x="587" y="324" text-anchor="start" font-size="21" font-weight="400" fill="#142c40">Packed V</text>
+<rect x="725.00" y="307" width="23.00" height="19" fill="#f4c985"/>
+<text x="757" y="324" text-anchor="start" font-size="21" font-weight="400" fill="#142c40">FP16</text>
+<text x="44" y="383" text-anchor="start" font-size="22" font-weight="600" fill="#142c40">K</text>
+<rect x="78.00" y="353" width="780.00" height="45" fill="#f4c985"/>
+<rect x="78.00" y="353" width="768.00" height="45" fill="#08776e"/>
+<text x="468" y="383" text-anchor="middle" font-size="22" font-weight="600" fill="white">1–128 packed</text>
+<text x="44" y="448" text-anchor="start" font-size="22" font-weight="600" fill="#142c40">V</text>
+<rect x="78.00" y="418" width="780.00" height="45" fill="#f4c985"/>
+<rect x="78.00" y="418" width="12.00" height="45" fill="#286493"/>
+<text x="468" y="448" text-anchor="middle" font-size="22" font-weight="600" fill="#142c40">3–130 in FP16</text>
+<text x="468" y="498" text-anchor="middle" font-size="19" font-weight="400" fill="#536779">Position in the sequence →</text>
+</g></svg>

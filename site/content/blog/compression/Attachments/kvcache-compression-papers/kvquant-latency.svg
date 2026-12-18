@@ -1,16 +1,16 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="900" height="406" viewBox="0 0 900 406" role="img" aria-labelledby="t d">
-<title id="t">KVQuant 的稀疏计算开销</title><desc id="d">16K 上下文中，Value 稀疏计算为 58.2 微秒，接近稠密计算的 62 微秒。数据来自表 22。</desc>
+<title id="t">Cost of sparse correction in KVQuant</title><desc id="d">At 16K the sparse value correction takes 58.2 microseconds, close to the 62 microseconds spent on the dense product. Source: Table 22.</desc>
 <rect width="900" height="406" fill="white"/>
 <g font-family="Arial, PingFang SC, Microsoft YaHei, sans-serif" font-size="21" fill="#142c40">
 <rect x="25.00" y="18" width="23.00" height="18" fill="#536779"/>
 <text x="58" y="35" text-anchor="start" font-size="21" font-weight="400" fill="#142c40">FP16</text>
 <rect x="174.00" y="18" width="23.00" height="18" fill="#286493"/>
-<text x="207" y="35" text-anchor="start" font-size="21" font-weight="400" fill="#142c40">打包</text>
+<text x="207" y="35" text-anchor="start" font-size="21" font-weight="400" fill="#142c40">Packing</text>
 <rect x="310.00" y="18" width="23.00" height="18" fill="#08776e"/>
-<text x="343" y="35" text-anchor="start" font-size="21" font-weight="400" fill="#142c40">稠密乘法</text>
+<text x="343" y="35" text-anchor="start" font-size="21" font-weight="400" fill="#142c40">Dense</text>
 <rect x="489.00" y="18" width="23.00" height="18" fill="#b45425"/>
-<text x="522" y="35" text-anchor="start" font-size="21" font-weight="400" fill="#142c40">稀疏乘法</text>
-<text x="860" y="35" text-anchor="end" font-size="19" font-weight="400" fill="#536779">耗时（微秒）</text>
+<text x="522" y="35" text-anchor="start" font-size="21" font-weight="400" fill="#142c40">Sparse</text>
+<text x="860" y="35" text-anchor="end" font-size="19" font-weight="400" fill="#536779">Time (µs)</text>
 <line x1="152.0" y1="60" x2="152.0" y2="354" stroke="#dfe6ea" stroke-width="1.5" stroke-dasharray="none"/>
 <text x="152.0" y="384" text-anchor="middle" font-size="19" font-weight="400" fill="#536779">0</text>
 <line x1="297.0" y1="60" x2="297.0" y2="354" stroke="#dfe6ea" stroke-width="1.5" stroke-dasharray="none"/>
