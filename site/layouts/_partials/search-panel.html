@@ -1,0 +1,7 @@
+<div class="site-search" data-index-url="{{ "index.json" | relURL }}">
+  <label class="search-label" for="{{ .id }}">Keywords</label>
+  <input id="{{ .id }}" type="search" autocomplete="off" placeholder="Search posts, topics, or headings…" aria-controls="{{ .id }}-results">
+  <p class="search-status" role="status" aria-live="polite"></p>
+  <div class="search-results" id="{{ .id }}-results"></div>
+  <noscript>Enable JavaScript to search, or browse using the main navigation.</noscript>
+</div>

@@ -2,5 +2,6 @@
 title: Blog
 menu:
   main:
-    weight: 2
+    name: Blog
+    weight: 20
 ---

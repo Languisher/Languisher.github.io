@@ -1,0 +1,12 @@
+{{- $pages := partial "journal-pages.html" . -}}
+{{- $groups := .Sections -}}
+{{- if ne hugo.Environment "workspace" -}}{{- $groups = where $groups "Draft" false -}}{{- end -}}
+{{ if or $pages $groups }}
+<nav class="journal-index" aria-label="{{ .Title }}记录及最后更新日期">
+  {{ $directory := printf "%s/" (strings.TrimPrefix "/" .Path) }}
+  {{ with .File }}{{ $directory = .Dir }}{{ end }}
+  {{ partial "journal-tree.html" (dict "pages" $pages "directory" $directory "current" .) }}
+</nav>
+{{ else }}
+<p class="archive-empty">暂无已发布记录。</p>
+{{ end }}

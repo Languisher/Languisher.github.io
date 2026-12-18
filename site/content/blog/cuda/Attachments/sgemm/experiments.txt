@@ -1,0 +1,161 @@
+Fast Matrix Multiplication on a GPU, from First Principles
+Nan Lin · Experiment guide
+
+These are proposed measurements. The worked numbers in the article are
+models or attributed results. Keep your own results in a copy of runs.csv.
+Use one row per invocation, archive the console output and note any failures.
+
+Build in the extracted directory with a recent CUDA Toolkit and a visible GPU.
+The examples use a POSIX shell. Keep bench as the default binary. Give each
+variant a different output name so that a sweep cannot change the baseline.
+
+  build_gemm() {
+    output=$1
+    shift
+    nvcc -O3 -std=c++17 -arch=native -lineinfo -Xptxas=-v "$@" bench.cu -o "$output" -lcublas
+  }
+  build_gemm bench
+  nvcc gpuinfo.cu -o gpuinfo
+  nvcc -O3 -arch=native stride.cu -o stride
+  ./bench 2 35 67 39
+
+For a CPU-only check, run python3 check.py with a C++20 compiler. It uses
+emu.cpp and a temporary copy of kernels.cuh, with a coroutine per thread.
+This exercises the defaults, the matched vector variant and four warp layouts. It does
+not emulate GPU ordering, compiler optimizations, launch limits or timing.
+
+For every GPU run, save the GPU model, driver, nvcc and cuBLAS versions,
+clock and power settings, build flags and date. Use the same device throughout.
+Timing uses FP32, alpha=1, beta=0, three warm-ups and 15 event intervals.
+cuBLAS uses CUBLAS_PEDANTIC_MATH. Inspect failures before interpreting speed.
+Sizes are positive. Each matrix must fit signed 32-bit indexing. Stages 0–2
+handle partial tiles. For 3–7, M, N and K must be multiples of BM, BN and BK.
+Device memory for the four benchmark arrays is 4*(M*K + K*N + 2*M*N) bytes,
+plus library, runtime and profiler overhead. Host arrays need one more C.
+
+0. Establish the two ceilings
+Use the device's dense FP32 FMA peak and DRAM bandwidth. Record their sources.
+For square sizes 1024, 4096 and 16384, compute F=2*N^3, D=12*N^2 for beta=0
+and D=16*N^2 for beta nonzero. Compare F/peak with D/bandwidth in seconds.
+Plot F/D and peak/bandwidth in FLOP/byte. These are ideal traffic estimates.
+
+1. Record the device limits
+Run ./gpuinfo. Divide maximum resident threads per SM by warp size.
+Record SM count, warps per SM, maximum block size, registers, shared memory
+and L2 bytes. Use the compiler's allocation report for each specialization.
+
+2. Test the timer
+In a separate build, time launch() on the host with std::chrono::steady_clock.
+Synchronize before both trials. Stop immediately after enqueue in the first
+and after cudaDeviceSynchronize() in the second. Compare with event times.
+Print the event samples before sorting and repeat from three fresh processes.
+For a first-launch study move that trial ahead of correctness checks, which
+would otherwise warm the kernel. Keep the ordinary benchmark unchanged.
+
+3. Baseline and edges
+Run ./bench 0 N for N in 256, 512, 1024, 2048, 4096 and 8192 if memory allows.
+Try 4001 and 4097, then ./bench 0 35 67 39. Plot log time against log N.
+A slope near three assumes stable throughput. Inspect smaller grids separately.
+
+4. Coalescing
+Compare ./bench 0 4096 with ./bench 1 4096. Check sectors per global load
+and store, DRAM bytes and SASS. Run ./stride for strides 1, 2, 4, 8, 16, 32.
+Plot useful input GB/s vs stride. Output stores are timed but excluded from
+that rate. After stride 8 the footprint still grows. Check cache hit rates.
+
+5. Block tiles and barriers
+For t in 8, 16, 32, build and run each variant, for example
+  build_gemm tile16 -DTILE2=16
+  ./tile16 2 4096
+Compare 8*N^3/t requested input bytes with measured DRAM reads separately.
+Run compute-sanitizer --tool racecheck ./bench 2 35 67 39 on the small case.
+In disposable copies, remove each barrier separately and rerun racecheck.
+Never use a timing from those copies. A passing numerical test can miss a race.
+
+6. Diagnose the tiled kernel
+  cuobjdump --dump-sass bench > bench.sass
+  ncu --set full --kernel-name-base function --kernel-name sgemm_shared \
+      --launch-skip 5 --launch-count 1 -o stage2 ./bench 2 4096
+Repeat for tile16 with a different report name. Record DRAM throughput,
+theoretical and achieved occupancy, eligible warps, the leading stall reasons,
+registers and shared load widths per inner-loop FMA. Check each explanation
+against more than one observation. Profile separately from ordinary timing.
+
+7. Column reuse
+Hold the block at 32 by 32 with BK=8. Repeat for TM in 1, 2, 4, 8.
+  build_gemm col4 -DBLOCK3=32 -DTM3=4
+  ./col4 3 4096
+Compare scalar shared values per FMA (1+1/TM) with SASS, registers and time.
+The 64 by 64 default changes the global reuse as well. Report it separately.
+
+8. Outer products
+For TM and TN in 1, 2, 4, 8 with TM*TN >= 4, use the following build pattern.
+  build_gemm patch -DTUNE_BM=64 -DTUNE_BN=64 -DTUNE_BK=8 -DTUNE_TM=4 -DTUNE_TN=8
+  ./patch 4 4096
+Plot a 4 by 4 rate heat map with the three invalid entries masked. Compare
+transposed pairs. For 8 by 8, remove the unroll pragmas from sgemm_tile2d in
+a copy. Check actual unrolling, stack, local traffic and spills before
+attributing any performance change. Also run ./bench 4 4096.
+
+9. Vectorization
+Compare stages 4 and 5 at their defaults. In separate copies of sgemm_vec,
+revert the shared A transpose (both writes and reads), the global input
+vectors, or the vector output path. Test each copy against cuBLAS. Count
+wide instructions in the same loop and record time and shared conflicts.
+For alignment, check uintptr_t(address) % 16 before the load, including the
+row and tile offsets. An A+1 view fails this check. Do not execute that load.
+
+10. Search the space
+  python3 tune.py 4096 --dry-run
+  python3 tune.py 4096 > sweep.log 2> failures.log
+The first command lists 392 candidates. The second builds each candidate
+and replaces tune.csv. Save the CSV before another sweep. Rebuild the top
+five using the BM, BN, BK, TM and TN columns, as in this example only:
+  build_gemm tuned -DTUNE_BM=128 -DTUNE_BN=128 -DTUNE_BK=16 -DTUNE_TM=8 -DTUNE_TN=8
+  ./tuned 6 4096
+Interleave three reruns per candidate with the default. Compare at 1024 too.
+The best single observation may not repeat. Report the spread and any failures.
+
+11. Warp layout
+  build_gemm matched -DTUNE_BM=128 -DTUNE_BN=128 -DTUNE_BK=16 -DTUNE_TM=8 -DTUNE_TN=16
+  ./matched 5 4096
+  ./bench 7 4096
+Compare with the stage 6 winner. Profile sgemm_vec and sgemm_warptile using
+the filter in step 6. Record shared-memory wavefronts, bank conflicts,
+registers, spills, occupancy and elapsed time. For a layout sweep replace
+the final six template arguments in case 7 and set block.x to the last value.
+Keep the first three arguments at 128,128,16. Test each new build.
+  WM  WN  RN  TM  TN  threads
+  64  64   4   8   4   128
+  64  64   2   8   8   128
+  64  64   1   8   8   128
+  64  32   2   8   4   256
+  32  64   4   4   4   256
+
+12. Shape sensitivity
+Run the default stage 5, tuned stage 6 and stage 7 at powers of two from
+128 to 8192. Mark incompatible shapes as unsupported. Plot percent of cuBLAS
+against size and annotate the stage 7 grid size (N/128)^2. Compare
+  ./bench 7 4096 4096 256
+  ./bench 7 256 256 65536
+Report block count, time and rate. Both the grid and the input volume change.
+
+13. All stages
+With the winning flags from step 10 in the tuned binary, repeat three times
+on an otherwise idle GPU. Rotate the run order between repetitions.
+  for stage in 0 1 2 3 4 5; do ./bench "$stage" 4096; done
+  ./tuned 6 4096
+  ./bench 7 4096
+Save each median and its accompanying cuBLAS result. Report the median of
+the three per-stage medians, their range, the paired throughput ratios and
+speedup over the preceding stage. Plot all eight rates, including regressions.
+Keep any external results on a separate chart with their own hardware labels.
+
+Original worklog and code
+https://siboehm.com/articles/22/CUDA-MMM
+https://github.com/siboehm/SGEMM_CUDA
+
+Tool references
+https://docs.nvidia.com/nsight-compute/ProfilingGuide/index.html
+https://docs.nvidia.com/compute-sanitizer/ComputeSanitizer/index.html
+https://docs.nvidia.com/cuda/cublas/index.html

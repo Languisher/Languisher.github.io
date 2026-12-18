@@ -1,0 +1,19 @@
+{{- /* Default Blog cover. All fields except the page title are optional. */ -}}
+<header class="paper-cover blog-cover">
+  <h1 class="title">{{ if and .Params.paper_name .Params.paper_title_rest }}<span class="paper-name">{{ .Params.paper_name }}</span>{{ .Params.paper_title_rest }}{{ else }}{{ .Title | markdownify }}{{ end }}</h1>
+  {{ with .Params.subtitle }}<p class="blog-cover-subtitle">{{ . | markdownify }}</p>{{ end }}
+  {{ with .Params.paper_authors }}<p class="paper-authors">{{ . | safeHTML }}</p>{{ end }}
+  {{ with .Params.paper_affiliations }}<p class="paper-affiliations">{{ . | safeHTML }}</p>{{ end }}
+  {{ with .Params.paper_equal }}<p class="paper-equal">{{ . }}</p>{{ end }}
+  {{ $meta := "" }}
+  {{ if not .Params.paper_authors }}{{ $meta = trim (partial "meta.html" .) " \n\r\t" }}{{ end }}
+  {{ if or $meta (and .Params.paper_authors (not .Date.IsZero)) }}
+  <div class="blog-cover-meta">{{ if $meta }}{{ $meta | safeHTML }}{{ else }}<time datetime="{{ .Date.Format "2006-01-02" }}">{{ partial "display-date.html" (dict "date" .Date) }}</time>{{ end }}</div>
+  {{ end }}
+  {{ with .GetTerms "tags" }}<div class="blog-cover-tags">{{ range . }}<a href="{{ .RelPermalink }}">{{ .LinkTitle }}</a>{{ end }}</div>{{ end }}
+  {{ with .Params.tldr }}
+  <section class="blog-tldr" aria-label="内容摘要">
+    <div class="blog-tldr-content" data-glance-content>{{ partial "glance-content.html" (partial "obsidian-highlights.html" ($.RenderString (dict "display" "block") .)) }}</div>
+  </section>
+  {{ end }}
+</header>

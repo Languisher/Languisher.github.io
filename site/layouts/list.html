@@ -1,0 +1,7 @@
+{{ define "page-list" }}
+  {{ if and (eq .Kind "term") (eq .Data.Plural "tags") }}
+    {{ partial "blog-date-list.html" (dict "pages" (sort (where .RegularPages "Draft" false) "Date" "desc") "label" "Posts") }}
+  {{ else }}
+    {{ partial "archive.html" . }}
+  {{ end }}
+{{ end }}

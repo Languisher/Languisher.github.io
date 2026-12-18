@@ -1,0 +1,21 @@
+{{- $url := urls.Parse .Destination -}}
+{{- $destination := partial "vault-attachment-url.html" . -}}
+{{- $noteURL := urls.Parse .Destination -}}
+{{- $note := and (not $noteURL.IsAbs) (not $noteURL.Host) (in (slice ".md" ".markdown") (lower (path.Ext $noteURL.Path))) -}}
+{{- if $note -}}
+  {{- $destination = partial "note-link-url.html" (dict "Page" .Page "Path" $noteURL.Path "Query" $noteURL.RawQuery "Fragment" $noteURL.Fragment) -}}
+{{- end -}}
+{{- $contentPath := index hugo.Data.legacy_posts $url.Path -}}
+{{- if and $contentPath (not (.Page.Site.GetPage $contentPath)) (not (.Page.Site.GetPage (replaceRE "^blog/" "archive/" $contentPath))) -}}
+<span class="draft-reference" title="Unpublished draft">{{ .Text }}<small> (unpublished draft)</small></span>
+{{- else -}}
+{{ if and $note (not $destination) }}<span title="This note has no published page">{{ .Text }}</span>{{ else -}}
+<a href="{{ $destination | safeURL }}"{{ with .Title }} title="{{ . }}"{{ end -}}
+  {{ with .Page.Params.glance_cards -}}
+    {{ range first 1 (where . "url" $destination) -}}
+      {{ with .description }} data-glance-description="{{ . }}"{{ end -}}
+      {{ with .image }} data-glance-image="{{ . }}"{{ end -}}
+    {{ end -}}
+  {{ end -}}
+>{{ .Text }}</a>{{ end }}
+{{- end -}}

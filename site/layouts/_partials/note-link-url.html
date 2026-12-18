@@ -1,0 +1,23 @@
+{{- /* Resolve a vault path to the page Hugo actually publishes, including custom slugs. */ -}}
+{{- $source := .Page -}}
+{{- $name := .Path -}}
+{{- $page := false -}}
+{{- if not $name -}}
+  {{- $page = $source -}}
+{{- else -}}
+  {{- if and $source.File (not (strings.HasPrefix $name "/")) -}}
+    {{- $page = $source.Site.GetPage (path.Join "/" $source.File.Dir $name) -}}
+  {{- end -}}
+  {{- if not $page -}}{{- $page = $source.Site.GetPage (path.Join "/" $name) -}}{{- end -}}
+  {{- if and (not $page) .Wiki (not (in $name "/")) -}}
+    {{- $matches := where $source.Site.RegularPages "File.ContentBaseName" "eq" (strings.TrimSuffix ".md" $name) -}}
+    {{- if eq (len $matches) 1 -}}{{- $page = index $matches 0 -}}{{- end -}}
+  {{- end -}}
+{{- end -}}
+{{- $href := "" -}}
+{{- with $page -}}
+  {{- $href = .RelPermalink -}}
+  {{- with $.Query -}}{{- $href = printf "%s?%s" $href . -}}{{- end -}}
+  {{- with $.Fragment -}}{{- $href = printf "%s#%s" $href (anchorize .) -}}{{- end -}}
+{{- end -}}
+{{- return $href -}}

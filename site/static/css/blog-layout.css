@@ -1,0 +1,87 @@
+/* Blog keeps a centered reading column with room for notes on wide screens. */
+.blog { --text-width: 748.8px; }
+/* Journal prose pairs Latin Modern Roman with the existing CJK fallback. */
+.document-page.blog {
+  --blog-sans-font: var(--site-font);
+  --document-font: var(--blog-sans-font);
+  --heading-font: 'Optimistic Display', 'Blog Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+}
+.document-page.blog :is(.article-body,.blog-tldr-content) {
+  --document-font: 'Paper Roman', var(--blog-sans-font);
+  font-family: var(--document-font);
+}
+/* Keep nested headings, disclosure labels and bold definition labels sans-serif. */
+:where(.document-page.blog) :is(.article-body,.blog-tldr-content) :where(h1,h2,h3,h4,h5,h6,dt,legend,summary:not(.timeline__trigger)) {
+  font-family: var(--blog-sans-font);
+}
+@media screen {
+  /* Keep reading line-height consistent across document languages. */
+  .document-page.blog :is(.article-body,.blog-tldr) { line-height: 1.5; }
+}
+.document-page.blog .article-body :is(table,figcaption) { font-family: var(--document-font); }
+.document-page.blog :is(.article-body,.blog-tldr-content) .research-callout { font-family: var(--document-font); }
+/* Components with their own legacy font declarations need explicit overrides. */
+.document-page.blog :is(.paper-authors,.paper-affiliations,.paper-equal,.paper-card) { font-family: var(--blog-sans-font); }
+/* Contents keep the sans-serif reading UI in every document language. */
+.document-page.blog #TableOfContents { font-family: var(--blog-sans-font); }
+.document-page.blog :is(.paper-authors,.paper-affiliations) sup { font-family: inherit; }
+.document-page.blog .paper-card__title { font-family: var(--heading-font); }
+.blog .blog-cover-subtitle { margin: .5rem 0; font-size: 1rem; line-height: 1.5; }
+.blog .blog-cover-meta, .blog .blog-cover-tags { margin-top: .75rem; font: .875rem/1.5 var(--document-font); color: var(--document-muted); }
+.blog .blog-cover-meta .author { font-family: inherit; }
+.blog .blog-cover-tags { display: flex; flex-wrap: wrap; gap: .4rem .75rem; }
+.blog .blog-tldr .blog-tldr-label { margin-bottom: .5rem; font: 700 .875rem/1.5 var(--document-font); text-align: left; }
+.blog .blog-tldr-content > :last-child { margin-bottom: 0; }
+.blog .blog-tldr-content :is(ul,ol) { padding-left: 1.5em; }
+.blog .blog-tldr-content :is(strong,em) { font-family: inherit; font-size: inherit; }
+.blog .blog-tldr-content em { font-style: italic; }
+/* Markdown levels are distinct; page titles and body headings have separate roles. */
+.document-page.blog .article-body > h1 { font-size: 1.75rem; line-height: 1.35; margin: 2rem 0 1rem; padding: 0; border: 0; }
+.document-page.blog .article-body > h2 { font-size: 1.375rem; line-height: 1.4; margin: 2rem 0 .875rem; padding: 0 0 .4rem; border-bottom: 1px solid var(--document-rule); }
+.document-page.blog .article-body > h3 { font-size: 1.125rem; line-height: 1.45; margin: 1.5rem 0 .75rem; }
+.document-page.blog .article-body > :is(h4,h5,h6) { font-size: 1rem; line-height: 1.5; margin: 1.25rem 0 .5rem; }
+.document-page.blog .article-body > :first-child { margin-top: 0; }
+.blog .blog-page-heading > .paper-cover { width: 100%; margin: 0 0 36px; }
+@media screen and (min-width: 1280px) {
+  /* The reading grid can use the side margins without widening the site frame. */
+  .blog .main.blog-layout:has(> #TableOfContents, .footnotes) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) min(100%, var(--text-width)) minmax(0, 1fr);
+    width: min(1200px, calc(100vw - 5rem));
+    max-width: none;
+    margin-inline: 0;
+    align-self: center;
+    align-items: start;
+  }
+  .blog-layout > :not(#TableOfContents) { grid-column: 2; min-width: 0; }
+  .blog-layout > .blog-page-heading { grid-row: 1; }
+  .blog-layout > .article-body { grid-row: 2; }
+  .blog .blog-layout > #TableOfContents {
+    grid-column: 3; grid-row: 1 / span 6; position: sticky; top: 4rem;
+    max-height: calc(100dvh - 5rem); overflow-y: auto; overscroll-behavior: contain;
+    margin: 0 0 0 32px; padding: 0 0 0 12px; border: 0; border-left: 1px solid var(--border-color);
+  }
+}
+
+/* Wide Blog pages share the right rail: contents first, reference-aligned notes
+   below it. Preserve the original footnote elements, IDs and return links. */
+@media screen and (min-width: 1280px) {
+  .blog .blog-layout.has-margin-notes > #TableOfContents {
+    max-height: min(40dvh, calc(100dvh - 5rem));
+    background: var(--bg-body, white); z-index: 2;
+  }
+  .blog .sidenotes-ready > .footnotes { margin: 0; }
+  .blog .sidenotes-ready > .footnotes > hr { display: none; }
+  .blog .sidenotes-ready > .footnotes > ol { margin: 0; padding: 0; list-style: none; }
+  .blog .has-margin-notes:has(> #TableOfContents) .footnotes li[id] { scroll-margin-top: calc(4rem + 40dvh + 1rem); }
+  .blog .sidenotes-ready > .footnotes > ol > li {
+    position: absolute; left: calc(100% + 32px); width: var(--sidenote-width);
+    margin: 0; padding-left: 1.4em; color: var(--document-muted); font-size: 13px; line-height: 1.6;
+  }
+  .blog .sidenotes-ready > .footnotes > ol > li::before {
+    content: attr(data-note-number) '.'; position: absolute; left: 0;
+  }
+  .blog .sidenotes-ready > .footnotes > ol > li > :first-child { margin-top: 0; }
+  .blog .sidenotes-ready > .footnotes > ol > li > :last-child { margin-bottom: 0; }
+}
+

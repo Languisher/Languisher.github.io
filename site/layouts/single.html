@@ -1,0 +1,18 @@
+{{ partial "header.html" . }}
+{{ if partial "is-journal.html" . }}
+<main class="main article-layout blog-layout">
+<div class="blog-page-heading">
+{{ partial "paper-cover.html" . }}
+</div>
+{{ else }}
+{{ partial "page-title.html" . }}
+<main class="main article-layout">
+{{ end }}
+{{ partial "contents.html" . }}
+<article class="article-body" data-glance-content>
+{{ partial "glance-content.html" (partial "obsidian-highlights.html" (partial "note-content.html" .)) }}
+</article>
+{{ partial "post_nav.html" . }}
+{{ partial "main_extra.html" . }}
+</main>
+{{ partial "footer.html" . }}

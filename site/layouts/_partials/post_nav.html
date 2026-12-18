@@ -1,0 +1,18 @@
+{{ if .Section }}
+{{ $newer := .NextInSection }}
+{{ $older := .PrevInSection }}
+{{ if partial "is-journal.html" . }}
+  {{ $newer = false }}{{ $older = false }}
+  {{ $pages := partial "blog-pages-by-date.html" .FirstSection }}
+  {{ range $i, $page := $pages }}
+    {{ if eq $page.RelPermalink $.RelPermalink }}
+      {{ if gt $i 0 }}{{ $newer = index $pages (sub $i 1) }}{{ end }}
+      {{ if lt (add $i 1) (len $pages) }}{{ $older = index $pages (add $i 1) }}{{ end }}
+    {{ end }}
+  {{ end }}
+{{ end }}
+<nav class="post-nav fullwidth">
+  <span>{{ with $newer }}&larr; <a href="{{ .RelPermalink }}" data-direction="newer">{{ .Title | markdownify }}</a>{{ end }}</span>
+  <span>{{ with $older }}<a href="{{ .RelPermalink }}" data-direction="older">{{ .Title | markdownify }}</a> &rarr;{{ end }}</span>
+</nav>
+{{ end }}

@@ -1,0 +1,36 @@
+<link rel="stylesheet" href="{{ "css/blog-fonts.css" | relURL }}?v={{ readFile "static/css/blog-fonts.css" | sha256 }}">
+<link rel="stylesheet" href="{{ "vendor/katex/katex.min.css" | relURL }}">
+<link rel="stylesheet" href="{{ "vendor/katex/hugo-compat.css" | relURL }}">
+<link rel="icon" type="image/svg+xml" href="{{ "icons/favicon.svg" | relURL }}">
+<link rel="stylesheet" href="{{ "css/highlight.css" | relURL }}">
+<link rel="stylesheet" href="{{ "css/text-highlights.css" | relURL }}?v={{ readFile "static/css/text-highlights.css" | sha256 }}">
+{{ if in .Content `class="paper-card"` }}
+<link rel="stylesheet" href="{{ "css/paper-card.css" | relURL }}">
+{{ end }}
+{{ if in .Content `class="timeline"` }}
+<link rel="stylesheet" href="{{ "css/timeline.css" | relURL }}">
+{{ end }}
+{{ if and .IsPage (ne .Params.page_class "cv") (ne .RelPermalink "/cv/") }}
+<link rel="stylesheet" href="{{ "css/document.css" | relURL }}?v={{ readFile "static/css/document.css" | sha256 }}">
+{{ end }}
+{{ if or .IsHome (partial "is-journal.html" .) }}
+<link rel="stylesheet" href="{{ "css/blog-layout.css" | relURL }}?v={{ readFile "static/css/blog-layout.css" | sha256 }}">
+{{ end }}
+{{ if or (and .IsSection (partial "is-journal.html" .)) (and (eq .Kind "term") (eq .Data.Plural "tags")) }}
+<link rel="stylesheet" href="{{ "css/journal-index.css" | relURL }}?v={{ readFile "static/css/journal-index.css" | sha256 }}">
+{{ end }}
+<link rel="stylesheet" href="{{ "css/search.css" | relURL }}?v={{ readFile "static/css/search.css" | sha256 }}">
+<link rel="stylesheet" href="{{ "css/page-title.css" | relURL }}?v={{ readFile "static/css/page-title.css" | sha256 }}">
+<link rel="stylesheet" href="{{ "css/site-header.css" | relURL }}?v={{ readFile "static/css/site-header.css" | sha256 }}">
+
+<link rel="stylesheet" href="{{ "css/article-tools.css" | relURL }}?v={{ readFile "static/css/article-tools.css" | sha256 }}">
+{{ if .IsPage }}
+<link rel="stylesheet" media="print" href="{{ "css/print.css" | relURL }}?v={{ readFile "static/css/print.css" | sha256 }}">
+<script src="{{ "js/print.js" | relURL }}?v={{ readFile "static/js/print.js" | sha256 }}" defer></script>
+{{ end }}
+
+<link rel="stylesheet" href="{{ "css/callouts.css" | relURL }}?v={{ readFile "static/css/callouts.css" | sha256 }}">
+
+<link rel="stylesheet" href="{{ "css/image-captions.css" | relURL }}?v={{ readFile "static/css/image-captions.css" | sha256 }}">
+<link rel="stylesheet" href="{{ "css/glance-cards.css" | relURL }}?v={{ readFile "static/css/glance-cards.css" | sha256 }}">
+<script src="{{ "js/glance-cards.js" | relURL }}?v={{ readFile "static/js/glance-cards.js" | sha256 }}" defer></script>

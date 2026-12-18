@@ -1,0 +1,12 @@
+<nav class="journal-index blog-date-index" aria-label="{{ .label }}, newest first">
+<ul class="journal-tree">
+{{ range .pages }}
+  <li class="journal-entry">
+    <a href="{{ .RelPermalink }}">{{ .Title }}{{ if .Draft }} <small class="draft-badge">Draft</small>{{ end }}</a>
+    <span class="journal-leader" aria-hidden="true"></span>
+    {{ if .Date.IsZero }}<span class="journal-date-missing">Undated</span>{{ else }}<time datetime="{{ .Date.Format "2006-01-02T15:04:05Z07:00" }}">{{ partial "display-date.html" (dict "date" .Date) }}</time>{{ end }}
+  </li>
+{{ end }}
+</ul>
+{{ if not .pages }}<p class="archive-empty">No {{ lower .label }} yet.</p>{{ end }}
+</nav>

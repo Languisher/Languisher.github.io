@@ -1,14 +1,8 @@
-  <footer class="small">
-  {{ partial "foot_custom.html" . }}
+  <footer class="small site-footer">
   {{ if .Site.Params.footer }}
-  {{ if not $.IsHome }}
-  <hr/>
-  {{ end }}
-  <p class="nav-bottom">
-    <span>{{ replace .Site.Params.footer "{Year}" now.Year | markdownify }}</span>
-    <span class="menu-bottom">{{ partial "menu_extra.html" . }}</span>
-  </p>
+  <p>{{ replace .Site.Params.footer "{Year}" now.Year | markdownify }}</p>
   {{ end }}
   </footer>
+  {{ partial "foot_custom.html" . }}
   </body>
 </html>

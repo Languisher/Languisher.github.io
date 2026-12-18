@@ -1,0 +1,2 @@
+{{- $pages := partial "journal-pages.html" . -}}
+{{- return (sort $pages "Date" "desc") -}}

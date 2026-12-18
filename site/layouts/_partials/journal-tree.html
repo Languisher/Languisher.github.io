@@ -1,0 +1,47 @@
+{{- $directory := .directory -}}
+{{- $current := .current -}}
+{{- $pages := .pages -}}
+{{- $folders := slice -}}
+{{- range $pages -}}
+  {{- if and (ne .File.Dir $directory) (hasPrefix .File.Dir $directory) -}}
+    {{- $folders = $folders | append (index (split (strings.TrimPrefix $directory .File.Dir) "/") 0) -}}
+  {{- end -}}
+{{- end -}}
+{{ range where $current.Site.Pages "Kind" "section" }}
+  {{ if or (eq hugo.Environment "workspace") (not .Draft) }}{{ with .File }}
+    {{ if and (ne .Dir $directory) (hasPrefix .Dir $directory) }}
+      {{ $folders = $folders | append (index (split (strings.TrimPrefix $directory .Dir) "/") 0) }}
+    {{ end }}
+  {{ end }}{{ end }}
+{{ end }}
+<ul class="journal-tree">
+  {{ range sort (uniq $folders) }}
+    {{ $path := printf "%s%s/" $directory . }}
+    {{ $label := . }}
+    {{ with $current.Site.GetPage (strings.TrimSuffix "/" $path) }}
+      {{ if .IsSection }}{{ $label = .Title }}{{ end }}
+    {{ end }}
+    {{ with index hugo.Data.blog_navigation (strings.TrimSuffix "/" (strings.TrimPrefix (printf "%s/" $current.Section) $path)) }}{{ $label = . }}{{ end }}
+    <li class="journal-folder">
+      <details open>
+        <summary>
+          {{ with $current.Site.GetPage (strings.TrimSuffix "/" $path) }}
+            <a class="group-title" href="{{ .RelPermalink }}">{{ $label }}</a>
+            <span class="journal-leader" aria-hidden="true"></span>
+            {{ partial "journal-updated.html" . }}
+          {{ else }}<span>{{ $label }}</span>{{ end }}
+        </summary>
+        {{ partial "journal-tree.html" (dict "pages" $pages "directory" $path "current" $current) }}
+      </details>
+    </li>
+  {{ end }}
+  {{ range sort $pages.ByTitle "Weight" "asc" }}
+    {{ if eq .File.Dir $directory }}
+      <li class="journal-entry">
+        <a href="{{ .RelPermalink }}">{{ .Title }}{{ if .Draft }} <small class="draft-badge">草稿</small>{{ end }}</a>
+        <span class="journal-leader" aria-hidden="true"></span>
+        {{ partial "journal-updated.html" . }}
+      </li>
+    {{ end }}
+  {{ end }}
+</ul>

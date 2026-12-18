@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="350" viewBox="0 0 640 350" role="img" aria-labelledby="title">
+  <title id="title">Estimated resource cycles for 128 by 128 tiles with head dimension 128 on Blackwell</title>
+  <style>
+    text { font: 18px Helvetica, Arial, sans-serif; fill: #233645 }
+    .head { font-weight: 700; font-size: 20px }
+    .small { font-size: 16px }
+    .mid { text-anchor: middle }
+    .rule { fill: none; stroke: #637888; stroke-width: 1.8 }
+    .accent { fill: #ae431c; font-weight: 700 }
+  </style>
+  <rect width="640" height="350" fill="#f8f8f5" rx="8"/>
+  <g transform="translate(0 0)">
+    <text class="head" x="20" y="33">Forward</text>
+    <g transform="translate(0 48)">
+      <text x="20" y="19">Matrix products</text>
+      <rect x="176" width="112.64" height="25" fill="#354f68"/>
+      <text x="298.64" y="19">1,024</text>
+    </g>
+    <g transform="translate(0 84)">
+      <text x="20" y="19">Shared memory</text>
+      <rect x="176" width="84.48" height="25" fill="#19766e"/>
+      <text x="270.48" y="19">768</text>
+    </g>
+    <g transform="translate(0 120)">
+      <text x="20" y="19">Exponentials</text>
+      <rect x="176" width="112.64" height="25" fill="#c45225"/>
+      <text x="298.64" y="19">1,024</text>
+    </g>
+  </g>
+  <g transform="translate(0 176)">
+    <text class="head" x="20" y="33">Backward, one CTA</text>
+    <g transform="translate(0 48)">
+      <text x="20" y="19">Matrix products</text>
+      <rect x="176" width="281.6" height="25" fill="#354f68"/>
+      <text x="467.6" y="19">2,560</text>
+    </g>
+    <g transform="translate(0 84)">
+      <text x="20" y="19">Shared memory</text>
+      <rect x="176" width="366.08" height="25" fill="#19766e"/>
+      <text x="552.0799999999999" y="19">3,328</text>
+    </g>
+    <g transform="translate(0 120)">
+      <text x="20" y="19">Exponentials</text>
+      <rect x="176" width="112.64" height="25" fill="#c45225"/>
+      <text x="298.64" y="19">1,024</text>
+    </g>
+  </g>
+  <text class="small" x="615" y="32" text-anchor="end">Cycles per tile</text>
+  <path d="M20 171H620" stroke="#cdd4d5"/>
+</svg>

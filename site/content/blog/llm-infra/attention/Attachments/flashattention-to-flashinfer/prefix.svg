@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="304" viewBox="0 0 640 304" role="img" aria-labelledby="title">
+  <title id="title">One shared KV tile feeds two separate prefix states for queries A and B</title>
+  <style>
+    text { font: 18px Helvetica, Arial, sans-serif; fill: #233645 }
+    .head { font-weight: 700; font-size: 20px }
+    .small { font-size: 16px }
+    .mid { text-anchor: middle }
+    .rule { fill: none; stroke: #637888; stroke-width: 1.8 }
+    .accent { fill: #ae431c; font-weight: 700 }
+  </style>
+  <rect width="640" height="304" fill="#f8f8f5" rx="8"/>
+  <text class="head mid" x="320" y="32">Shared document</text>
+  <rect x="143" y="48" width="354" height="40" fill="#b3d5d0"/>
+  <text x="320" y="74" class="mid">Same keys and values</text>
+  <g transform="translate(20 0)">
+    <path class="rule" d="M142 88v41m-5 -6 5 6 5-6M142 171v12h91v51h-91v6m-5-6 5 6 5-6M208 210h25"/>
+    <text x="130" y="116" text-anchor="end" class="small">Alice’s query</text>
+    <rect x="36" y="131" width="212" height="40" fill="#d3e6e2"/>
+    <text x="142" y="157" class="mid">Prefix state A</text>
+    <rect x="3" y="190" width="205" height="36" fill="#eab297"/>
+    <text x="105" y="214" class="mid">Private suffix state A</text>
+    <circle cx="233" cy="210" r="4" fill="#233645"/>
+    <rect x="36" y="243" width="212" height="40" fill="white" stroke="#637888"/>
+    <text x="142" y="269" class="mid accent">Alice’s output</text>
+  </g>
+  <g transform="translate(336 0)">
+    <path class="rule" d="M142 88v41m-5 -6 5 6 5-6M142 171v12h91v51h-91v6m-5-6 5 6 5-6M208 210h25"/>
+    <text x="130" y="116" text-anchor="end" class="small">Bob’s query</text>
+    <rect x="36" y="131" width="212" height="40" fill="#d3e6e2"/>
+    <text x="142" y="157" class="mid">Prefix state B</text>
+    <rect x="3" y="190" width="205" height="36" fill="#b1c8df"/>
+    <text x="105" y="214" class="mid">Private suffix state B</text>
+    <circle cx="233" cy="210" r="4" fill="#233645"/>
+    <rect x="36" y="243" width="212" height="40" fill="white" stroke="#637888"/>
+    <text x="142" y="269" class="mid accent">Bob’s output</text>
+  </g>
+</svg>

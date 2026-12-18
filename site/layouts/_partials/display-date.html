@@ -1,0 +1,5 @@
+{{- $label := .date.Format "January 2, 2006" -}}
+{{- if .showTime -}}
+  {{- $label = printf "%s at %s" $label (.date.Format "15:04 MST") -}}
+{{- end -}}
+{{- return $label -}}

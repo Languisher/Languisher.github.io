@@ -1,11 +1,8 @@
 ---
+lang: zh
 title: About
-subtitle:
-author:
-menu:
-  main:
-    name: About
-    weight: 1
----
+url: /about/
+author: Nan Lin / 2026-10-24
+show_toc: false
 
-[PLACEHOLDERS]
+---

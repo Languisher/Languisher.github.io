@@ -1,0 +1,22 @@
+{{- $html := .Content -}}
+{{- if in $html "[[" -}}
+  {{- /* Rewrite text tokens only. Preserve existing links, literal code, math and raw HTML attributes. */ -}}
+  {{- $tokens := findRE `(?is)<!--.*?-->|<pre\b[^>]*>.*?</pre>|<code\b[^>]*>.*?</code>|<a\b[^>]*>.*?</a>|<script\b[^>]*>.*?</script>|<style\b[^>]*>.*?</style>|<math\b[^>]*>.*?</math>|<[^>]+>|!\[\[[^\]\n]+\]\]|\[\[[^\]\n]+\]\]|[^<!\[]+|.` $html -}}
+  {{- $parts := slice -}}
+  {{- range $token := $tokens -}}
+    {{- $out := $token -}}
+    {{- if strings.HasPrefix $token "[[" -}}
+      {{- $fields := split (htmlUnescape (strings.TrimSuffix "]]" (strings.TrimPrefix "[[" $token))) "|" -}}
+      {{- $target := split (index $fields 0) "#" -}}
+      {{- $fragment := delimit (after 1 $target) "#" -}}
+      {{- $label := index $fields 0 -}}
+      {{- if gt (len $fields) 1 -}}{{- $label = delimit (after 1 $fields) "|" -}}{{- end -}}
+      {{- with partial "note-link-url.html" (dict "Page" $ "Path" (strings.TrimSpace (index $target 0)) "Fragment" $fragment "Wiki" true) -}}
+        {{- $out = printf "<a href=\"%s\">%s</a>" (htmlEscape .) (htmlEscape $label) -}}
+      {{- end -}}
+    {{- end -}}
+    {{- $parts = $parts | append $out -}}
+  {{- end -}}
+  {{- $html = delimit $parts "" -}}
+{{- end -}}
+{{- return ($html | safeHTML) -}}

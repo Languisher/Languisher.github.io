@@ -1,42 +1,100 @@
 baseurl: "https://languisher.github.io/"
-locale: "zh-CN"
+locale: "en"
 title: "L1Nx's Site"
 theme: "Languisher.github.io"
-ignoreFiles: ["\\.Rmd$", "\\.Rmarkdown$", "_cache$"]
+ignoreFiles: ["(^|/)\\.workspace-trash/", "\\.Rmd$", "\\.Rmarkdown$", "_cache$", "\\.excalidraw\\.md$", "(^|/)Templates/", "(^|/)Attachments/"]
 footnotereturnlinkcontents: "↩"
-defaultContentLanguage: "zh"
+defaultContentLanguage: "en"
 hasCJKLanguage: true
+buildFuture: true
+buildDrafts: false
+enableRobotsTXT: true
+
+caches:
+  getresource:
+    maxAge: 168h
+
+module:
+  mounts:
+    - source: static
+      target: static
+    - source: content
+      target: assets/vault-local
+      files: ["**/Attachments/**", "! **.md", "! **.markdown", "! **/.*/**"]
+    - source: content/Attachments
+      target: static/attachments
+      files: ["! **.md", "! **.markdown"]
+    - source: content/Excalidraw
+      target: static/excalidraw
+      files: ["**.svg"]
 
 outputs:
   home: [html, rss, json]
 
 menu:
   main:
-    - name: Github
-      url: "https://github.com/yihui/hugo-paged"
+    - name: Home
+      url: /
+      weight: 1
+    - name: About
+      pageRef: /about
       weight: 10
-      params:
-        class: [optional]
+
+frontmatter:
+  date: [date]
+  lastmod: [lastmod, ":fileModTime", ":default"]
 
 params:
-  description: "A website built through Hugo with the hugo-paged theme."
+  journal_sections: [blog, projects]
+  description: "LLM inference optimization, computer systems, and parallel computing."
+  toc_threshold: 3
+  author_aliases:
+    林楠: Nan Lin
+    languisher: Nan Lin
+  author_profiles:
+    nan lin:
+      name: Nan Lin
+      avatar: /images/authors/linnan.jpg
+    codex:
+      name: Codex
+      avatar: /images/authors/codex.png
+    claude:
+      name: Claude
+      avatar: /images/authors/claude.png
+    grok:
+      name: Grok
+      avatar: /images/authors/grok.svg
+  author:
+    default: Nan Lin
+    cn: Nan Lin
+    blog: Nan Lin
   logo:
     en:
-      alt: Nan Lin's Site
+      alt: L1Nx's Site
+      url: /
       img: # a path to the logo
-  footer: "&copy; [Yihui Xie](https://yihui.org) {Year}"
+  footer: "&copy; [Nan Lin](/about/) {Year}"
 
 security:
   allowContent: ['.*']
 
 markup:
   highlight:
-    codeFences: false
+    codeFences: true
+    noClasses: false
+    lineNos: false
   goldmark:
     extensions:
+      extras:
+        mark:
+          enable: true
       passthrough:
         enable: true
         delimiters:
-          block: [['$$', '$$']]
+          block: [['$$', '$$'], ['\[', '\]']]
+          inline: [['$', '$'], ['\(', '\)']]
     renderer:
       unsafe: true
+  tableOfContents:
+    startLevel: 2
+    endLevel: 3

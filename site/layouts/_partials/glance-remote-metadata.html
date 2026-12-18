@@ -1,0 +1,37 @@
+{{- $metadata := dict -}}
+{{- $url := urls.Parse . -}}
+{{- $host := lower $url.Hostname -}}
+{{- if and (eq $url.Scheme "https") (not $url.User) (not $url.Port) (findRE `^(?:[a-z0-9-]+\.)+[a-z]{2,}$` $host) (not (findRE `\.(?:local|localhost|internal|test|invalid)$` $host)) -}}
+  {{- $headers := dict "Accept" "text/html,application/xhtml+xml" "Range" "bytes=0-262143" -}}
+  {{- $options := dict "timeout" "4s" "headers" $headers -}}
+  {{- with try (resources.GetRemote . $options) -}}
+    {{- if not .Err -}}
+      {{- with .Value -}}
+        {{- $head := index (findRE `(?is)<head(?:\s[^>]*)?>.*?(?:</head\s*>|<body\b|$)` .Content 1) 0 | default "" -}}
+        {{- $tags := dict -}}
+        {{- range findRE `(?is)<meta\b(?:[^"'<>]|"[^"]*"|'[^']*')*>` $head -}}
+          {{- $name := index (findRESubmatch `(?i)\s(?:property|name)\s*=\s*(?:"([^"]+)"|'([^']+)')` . 1) 0 -}}
+          {{- $value := index (findRESubmatch `(?is)\scontent\s*=\s*(?:"([^"]*)"|'([^']*)')` . 1) 0 -}}
+          {{- if and $name $value -}}
+            {{- $key := lower (or (index $name 1) (index $name 2)) -}}
+            {{- if not (isset $tags $key) -}}
+              {{- $text := strings.TrimSpace (htmlUnescape (or (index $value 1) (index $value 2))) -}}
+              {{- with $text -}}{{- $tags = merge (dict $key .) $tags -}}{{- end -}}
+            {{- end -}}
+          {{- end -}}
+        {{- end -}}
+        {{- $title := "" -}}
+        {{- with index (findRESubmatch `(?is)<title(?:\s[^>]*)?>\s*(.*?)\s*</title\s*>` $head 1) 0 -}}
+          {{- $title = htmlUnescape (index . 1) -}}
+        {{- end -}}
+        {{- $metadata = dict
+          "title" (or (index $tags "og:title") (index $tags "twitter:title") $title)
+          "description" (or (index $tags "og:description") (index $tags "twitter:description") (index $tags "description"))
+          "image" (or (index $tags "og:image:secure_url") (index $tags "og:image") (index $tags "twitter:image"))
+          "siteName" (index $tags "og:site_name")
+        -}}
+      {{- end -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
+{{- return $metadata -}}

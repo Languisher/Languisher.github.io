@@ -1,0 +1,32 @@
+{{- $page := . -}}
+{{- $author := partial "document-author.html" $page -}}
+{{- $authors := slice -}}
+{{- with $author -}}{{- if reflect.IsSlice . -}}{{- $authors = . -}}{{- else -}}{{- $authors = slice . -}}{{- end -}}{{- end -}}
+{{- $coauthors := $page.Params.coauthors | default slice -}}
+{{- if not (reflect.IsSlice $coauthors) -}}{{- $coauthors = slice $coauthors -}}{{- end -}}
+{{- $authors = $authors | append $coauthors -}}
+{{- $aliases := $page.Site.Params.author_aliases | default dict -}}
+{{- $profiles := $page.Site.Params.author_profiles | default dict -}}
+{{- $seen := slice -}}
+{{- range $authors -}}
+  {{- $authorName := printf "%v" . -}}
+  {{- $name := index $aliases (lower $authorName) | default $authorName -}}
+  {{- $key := lower $name -}}
+  {{- if not (in $seen $key) -}}
+  {{- $seen = $seen | append $key -}}
+  {{- $profile := index $profiles $key | default dict -}}
+  {{- $avatar := $profile.avatar -}}
+  {{- if eq (len $authors) 1 -}}{{- $avatar = $page.Params.author_avatar | default $avatar -}}{{- end -}}
+  <span class="author-badge">
+    {{- if $avatar -}}
+    <span class="author-avatar{{ if eq $avatar "/images/authors/claude.png" }} author-avatar-claude{{ end }}" aria-hidden="true">
+      <img src="{{ $avatar | relURL }}" alt="" width="24" height="24" loading="lazy">
+    </span>
+    {{- else -}}
+    <span class="author-avatar author-avatar-fallback" aria-hidden="true">{{ partial "tool-icon.html" "author" }}</span>
+    {{- end -}}
+    <span class="author">{{ $profile.name | default $name }}</span>
+  </span>
+{{- end -}}
+
+{{- end -}}

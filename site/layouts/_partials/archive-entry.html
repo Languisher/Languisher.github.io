@@ -1,0 +1,1 @@
+<li class="archive-entry">{{ if not .Date.IsZero }}<time datetime="{{ .Date.Format "2006-01-02" }}">{{ partial "display-date.html" (dict "date" .Date) }}</time> {{ end }}<a href="{{ .RelPermalink }}">{{ .Title | markdownify }}</a></li>

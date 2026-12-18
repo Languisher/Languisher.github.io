@@ -1,0 +1,19 @@
+{{ partial "header.html" . }}
+{{ if .IsHome }}
+<main class="home" data-glance-content>{{ partial "glance-content.html" (partial "obsidian-highlights.html" (partial "note-content.html" .)) }}</main>
+{{ else }}
+{{ if or (partial "is-journal.html" .) (and (eq .Kind "term") (eq .Data.Plural "tags")) }}
+{{ partial "page-title.html" . }}
+<main class="main archive blog-index">
+{{ with partial "note-content.html" . }}<div data-glance-content>{{ partial "glance-content.html" (partial "obsidian-highlights.html" .) }}</div>{{ end }}
+{{ block "page-list" . }}{{ end }}
+</main>
+{{ else }}
+{{ partial "page-title.html" . }}
+<main class="main{{ if not .Content }} archive{{ end }}">
+{{ with partial "note-content.html" . }}<div data-glance-content>{{ partial "glance-content.html" (partial "obsidian-highlights.html" .) }}</div>{{ end }}
+{{ template "page-list" . }}
+</main>
+{{ end }}
+{{ end }}
+{{ partial "footer.html" . }}

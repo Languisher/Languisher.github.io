@@ -1,0 +1,25 @@
+{{- /* Track list tags so paragraphs in loose Markdown lists are skipped too. */ -}}
+{{- $source := string . -}}
+{{- $pattern := `(?is)<!--.*?-->|<(/?(?:[ou]l|li))\b(?:[^"'<>]|"[^"]*"|'[^']*')*>|<p(?:\s[^>]*)?>\s*<a\s+href="(https://[^"]+)"[^>]*>[^<]*</a>\s*(?:%%glance:(?:compact|expand|embed)%%\s*)?</p>` -}}
+{{- $listDepth := 0 -}}
+{{- $cards := dict -}}
+{{- $seen := dict -}}
+{{- range findRESubmatch $pattern $source -}}
+  {{- if index . 1 -}}
+    {{- $listDepth = add $listDepth (cond (strings.HasPrefix (index . 1) "/") -1 1) -}}
+  {{- else if and (eq $listDepth 0) (index . 2) -}}
+    {{- $href := htmlUnescape (index . 2) -}}
+    {{- if not (isset $seen $href) -}}
+      {{- $seen = merge (dict $href true) $seen -}}
+      {{- $url := index (split $href "#") 0 -}}
+      {{- $metadata := partialCached "glance-remote-metadata.html" $url $url -}}
+      {{- if or $metadata.title $metadata.description $metadata.image -}}
+        {{- $cards = merge (dict $href $metadata) $cards -}}
+      {{- end -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
+{{- $source | safeHTML -}}
+{{- with $cards -}}
+<script type="application/json" data-glance-metadata>{{ . | jsonify | safeJS }}</script>
+{{- end -}}

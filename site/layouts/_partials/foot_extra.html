@@ -1,0 +1,9 @@
+{{- if .Scratch.Get "has_toc" -}}
+<script src="{{ "js/toc.js" | relURL }}?v={{ readFile "static/js/toc.js" | sha256 }}" defer></script>
+{{- end -}}
+{{ if and (or .IsHome (partial "is-journal.html" .)) (in .Content `class="footnotes"`) (not .Params.disable_sidenotes) }}
+<script src="{{ "js/sidenotes.js" | relURL }}?v={{ readFile "static/js/sidenotes.js" | sha256 }}" defer></script>
+{{ end }}
+{{ partial "search-dialog.html" . }}
+<script src="{{ "js/search-core.js" | relURL }}?v={{ readFile "static/js/search-core.js" | sha256 }}" defer></script>
+<script src="{{ "js/search.js" | relURL }}?v={{ readFile "static/js/search.js" | sha256 }}" defer></script>
