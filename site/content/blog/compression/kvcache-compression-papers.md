@@ -1,13 +1,13 @@
 ---
-title: Can a 32K Prompt Fit in 1 GiB of KV Cache?
-subtitle: What five compression schemes store and what the GPU reads back
+title: KV Cache Compression in LLM Inference
+subtitle: Comparing five compression methods and the cost of dequantization
 content_lang: en
 date: 2026-12-18
 author: Nan Lin
 draft: false
-description: A worked example of KV cache compression, from the cost of a two-bit group to the attention kernel and the pages a serving system can reuse.
+description: A comparison of KIVI, KVQuant, QServe, MILLION and DiffKV, including their quantization formats, cache footprints, GPU read paths and dequantization costs.
 tldr: |
-  A 32K prompt that takes 4 GiB in FP16 needs 512 MiB of two-bit codes. Group parameters and a floating-point tail bring one KIVI layout to 774.5 MiB. Whether those savings make decoding faster depends on how the GPU uses the codes.
+  Five KV compression methods spend their bits differently. KIVI and KVQuant exploit key and value distributions, QServe optimizes integer dequantization, MILLION evaluates keys through product-quantization lookups, and DiffKV assigns precision to individual tokens. Their storage savings translate into faster decoding only when the GPU can recover the attention operands cheaply enough.
 categories:
   - ai-infra
 tags:
@@ -21,7 +21,7 @@ A request arrives with a 32K-token contract. The reader wants the delivery date 
 
 The model in this example needs 4 GiB to cache the prompt in FP16. Four bits per element would fill the last gigabyte before the server stored a single scale or generated a word. Two-bit codes would leave 512 MiB to cover both. There’s a second question for the serving team. If the reader asks about late fees next, can the model still look up the appendix?
 
-I’ll use five papers to follow that request from the first cache write to the next attention lookup. KIVI and KVQuant explain how to choose which numbers share a scale. QServe and MILLION take different approaches to the work the GPU repeats on every read. DiffKV decides how much memory to give each position and returns spare pages to the server.
+I’ll compare five papers, KIVI, KVQuant, QServe, MILLION and DiffKV, using the same cache dimensions throughout. The comparison covers the unit of compression, quantization granularity, effective storage, online encoding and the operations required for both attention products. A separate [dequantization analysis](#the-cost-of-dequantization) then puts these read paths under the same bandwidth and arithmetic model.
 
 For each design I’ll count the bytes that stay allocated, trace the work needed to read them and look at an experiment that tests what the model can still retrieve. These costs can move in opposite directions. On an A100, QServe’s first attempt at halving the KV payload made the attention kernel slower.
 
@@ -91,6 +91,24 @@ $$
 The first line moves a transform from thousands of historical keys to one query. The second lets the head sum short vectors before expanding the result. A position-dependent rotation between $q$ and $U_K$ would prevent the first rearrangement. MLA therefore [caches a separate positional key](https://arxiv.org/pdf/2405.04434v5#page=8) alongside $c_i$.
 
 For the rest of the article the checkpoint is fixed. We have eight KV heads and need to make their rows cheaper to keep.
+
+## Five methods, one cache
+
+Before studying the individual kernels, compare what they write into that logical matrix. Four of the methods preserve all token positions. DiffKV can also reduce the number of retained positions.
+
+| Method | Representation | K and V granularity | Calibration |
+|---|---|---|---|
+| [KIVI](https://arxiv.org/pdf/2402.02750v2#page=5) | Uniform INT2, also INT4 | K groups along tokens, V along channels | Online group ranges |
+| [KVQuant](https://arxiv.org/pdf/2401.18079v6#page=6) | Non-uniform scalar codes, optional sparse outliers | Pre-RoPE K per channel, V per token | Offline K ranges and layer-wise levels, online V ranges |
+| [QServe](https://arxiv.org/pdf/2405.04532v3#page=6) | Uniform INT4 | Dynamic per-head ranges for K and V, smoothed K | Offline smoothing, online range calculation |
+| [MILLION](https://arxiv.org/pdf/2504.03661v2#page=4) | Product-quantization indices | Groups of coordinates within each K or V vector | Offline codebooks, online centroid assignment |
+| [DiffKV](https://arxiv.org/pdf/2412.03131v3#page=5) | Mixed-width integer codes with optional eviction | Different precision per token and KV head | Offline threshold calibration, online importance scores |
+
+The distinction between KIVI and KVQuant is primarily how they define a scalar code's meaning. KIVI finds a uniform range for a small group of elements. KVQuant learns the reconstruction levels and separates extreme values from the dense codes. QServe keeps a uniform integer format and transforms the distributions before quantization. The transformation reduces the pressure to use fine-grained groups or an exception path.
+
+MILLION changes what a code represents. A single index selects a subvector, so the query can evaluate candidate subvector products before reading the historical indices. DiffKV changes where precision goes. It chooses the bit width of each retained token and organizes memory pages by precision.
+
+Each method makes a trade at a different point in the read path. The following sections derive those decisions and their implications for decoding cost.
 
 ## Which numbers should share a scale?
 
@@ -329,16 +347,20 @@ All keys share a query. Each value gets its own probability $p_i$. On the value 
 
 Finding the nearest centroid for a new key and value also takes work. [MILLION, Figure 5](https://arxiv.org/pdf/2504.03661v2#page=5) puts batched encoding on a lower-priority CUDA stream. The main stream attends to the indexed history and a recent buffer of full-precision rows. [Online softmax](#combining-attention-over-two-regions) combines both regions under one normalization. The recent buffer lets attention proceed while the encoder catches up.
 
-[Table IV](https://arxiv.org/pdf/2504.03661v2#page=6) reports average time per output token (TPOT) for 100 generated tokens with Llama-2-7B on an A40.
+[Table IV](https://arxiv.org/pdf/2504.03661v2#page=6) provides a direct comparison of three of the methods at four bits. The authors report average time per output token (TPOT) for 100 generated tokens with Llama-2-7B on an A40. Times below are in milliseconds.
 
-| Prompt | FP16 | MILLION 4-bit | FP16 time / MILLION time |
-|---:|---:|---:|---:|
-| 1K | 32.53 ms | 30.36 ms | 1.07× |
-| 4K | 42.04 ms | 34.05 ms | 1.23× |
-| 16K | 80.49 ms | 46.53 ms | 1.73× |
-| 32K | 132.97 ms | 63.41 ms | 2.10× |
+| Prompt | FP16 | KIVI | KVQuant | MILLION |
+|---:|---:|---:|---:|---:|
+| 1K | 32.53 | 46.69 | 75.73 | 30.36 |
+| 2K | 35.64 | 46.88 | 73.92 | 31.57 |
+| 4K | 42.04 | 46.92 | 75.34 | 34.05 |
+| 8K | 54.83 | 47.86 | 74.90 | 38.34 |
+| 16K | 80.49 | OOM | 78.17 | 46.53 |
+| 32K | 132.97 | OOM | 90.16 | 63.41 |
 
-The gap grows from 2.17 ms to 69.56 ms. Figure 7 attributes savings to both attention and the tensor concatenation used to extend the cache. A paged server that already appends in place has less concatenation time to recover. I’d compare the attention kernels separately before using 2.10× in a capacity plan.
+At 1K, KIVI and KVQuant are slower than FP16 despite the smaller codes. KIVI overtakes FP16 by 8K and KVQuant by 16K. At 8K, MILLION takes about 80% of KIVI's time and 51% of KVQuant's time. By 32K, its speedup over FP16 reaches 2.10×. These are the implementations and configurations evaluated by MILLION's authors. Its OOM entries describe that setup, whose temporary allocations and model execution also consume memory.
+
+Figure 7 attributes savings to both attention and the tensor concatenation used to extend the cache. A paged server that already appends in place has less concatenation time to recover. The measured TPOT captures the combined effect of the representation, kernels and runtime implementation.
 
 On WikiText-2, [Table II](https://arxiv.org/pdf/2504.03661v2#page=5) gives 5.12 perplexity for FP16 and 5.21 for four-bit MILLION. Storing 1% of outliers separately [brings 5.21 to 5.18](https://arxiv.org/pdf/2504.03661v2#page=6). For this codebook the small remaining gain has to pay for a second, sparse read path.
 
@@ -433,6 +455,179 @@ For the throughput experiment, [Figure 17](https://arxiv.org/pdf/2412.03131v3#pa
 In the last row, the average batch grows from 2.7 requests to 15.9. A single weight read can now serve more queries. For the quality comparison on the same model and task, [Table 3](https://arxiv.org/pdf/2412.03131v3#page=13) reports a MATH score of 90.6 for both FP16 and DiffKV at 26.8% of the FP16 KV memory.
 
 For someone already waiting for an answer, the fixed-batch measurement is more relevant. In Figure 15(b), at batch eight and sequence length 4,096, the authors report a 1.4–1.6× speedup for one batch. The 5.4× number answers how much work a busy server finished when it could use the extra space.
+
+## Comparing the actual storage layouts
+
+The nominal bit width is only the first term in the cache footprint. Each method adds different quantities of information needed to reconstruct the same number of original elements. Revisit the 32K prompt with 32 layers and eight 128-dimensional KV heads.
+
+| Method and example configuration | Packed payload | Additional stored data | 32K capacity |
+|---|---:|---|---:|
+| FP16 | 4 GiB | None | 4 GiB |
+| KIVI K2V2 | 512 MiB | Group ranges, FP16 tails | 774.5 MiB |
+| KIVI K4V4 | 1 GiB | Group ranges, FP16 tails | 1,285.5 MiB |
+| KVQuant K2V2 | 512 MiB | Per-vector ranges, layer levels, sparse values and indices, first token | Depends on outliers |
+| QServe K4V4 | 1 GiB | Per-head scale and zero point | 1,088 MiB |
+| MILLION, 8-bit codes for coordinate pairs | 1 GiB | Codebooks, recent FP16 rows | More than 1 GiB |
+| DiffKV K8V4 + K4V2 | 768 MiB in the example below | Quantization parameters, scores, positions, page alignment | Depends on precision allocation |
+
+These are layout calculations for the common model. KIVI uses $G=32$, $R=128$ and two FP16 parameters per group. QServe's example assumes two FP16 parameters for each K and V vector, or eight bytes per token and KV head in addition to the 128-byte payload. Actual page sizes and buffer reservations depend on the implementation. For DiffKV, the illustrative split is 25% of positions in K8V4, 50% in K4V2 and 25% evicted.
+
+The table explains why two four-bit caches can differ substantially even before the GPU reads them. With $G=32$, KIVI uses four scales and four offsets per 128-dimensional value vector, while its key groups span rows. At four bits, two FP16 parameters per group of 32 cost an additional bit per element. A pair of FP16 parameters per 128-dimensional vector costs only a quarter of a bit per element.
+
+KVQuant's sparse exception path adds a different kind of metadata. In Table 1, on its own LLaMA-7B geometry, keeping 1% of elements separately brings the estimated two-bit capacity from 8.0 to 9.3 GB. MILLION concentrates its metadata in reusable codebooks but has to retain the recent floating-point rows until the encoder finishes. DiffKV's capacity varies with the input because the importance scores determine the precision mix. [KVQuant, Table 1](https://arxiv.org/pdf/2401.18079v6#page=7), [MILLION, Figure 5](https://arxiv.org/pdf/2504.03661v2#page=5), [DiffKV, §5.2](https://arxiv.org/pdf/2412.03131v3#page=7).
+
+## The cost of dequantization
+
+The core performance question is whether reading a smaller cache saves enough memory traffic to pay for recovering the operands. During decode, each history row may be read hundreds or thousands of times. Even a relatively expensive encoder can amortize its work over those reads. Dequantization, by contrast, sits on the path to every new token.
+
+### Three different places to recover the operands
+
+For ordinary scalar quantization, a stored integer code $u$ represents a floating-point value $\hat x=a+su$. Consider what happens when an attention kernel needs that value.
+
+| Execution path | Operations on the history | Intermediate FP16 data |
+|---|---|---|
+| Separate dequantization kernel | Read packed codes, reconstruct, write FP16, launch attention | Full history in GPU memory |
+| Fused dequantization | Load codes and parameters, reconstruct a tile, consume it in attention | Tile in registers or shared memory |
+| Computation on indices | Load indices and evaluate a lookup or a transformed product | No expanded key tile needed for the score calculation |
+
+KIVI, QServe and DiffKV use the second approach for their compressed integer data. KVQuant also consumes compressed data within its multiplication kernels, with a non-uniform lookup, sparse correction and positional rotation. MILLION uses the third approach for key scores and still recovers value subvectors for the weighted sum.
+
+Let $F$ be the bytes in an FP16 cache and $C$ the bytes in the compressed representation, including its parameters. Assume one streamed pass with no cache reuse between the full-history conversion and attention kernels. Separate materialization moves approximately
+
+$$
+B_{\rm separate}=C+2F,
+\qquad B_{\rm fused}\approx C.
+$$
+
+The additional $2F$ comes from writing and reading the reconstructed history. These are KV traffic estimates only. They exclude queries, outputs, temporary softmax state and new-row writes.
+
+At 32K positions, our model has 128 MiB of FP16 KV per layer. With ideal four-bit codes, $C=32$ MiB. A separate dequantization pass and attention would move 288 MiB, or 2.25 times the original FP16 KV traffic. Fused reconstruction would move only 32 MiB of codes plus any metadata excluded from this idealized example.
+
+The following table shows the same calculation at several widths. The time column uses an illustrative sustained bandwidth of 2 TB/s, with decimal terabytes and binary MiB.
+
+| Layout | Bytes read or written per layer | Bandwidth time |
+|---|---:|---:|
+| FP16 attention | 128 MiB | 67.11 µs |
+| Separate INT4 expansion and attention | 288 MiB | 150.99 µs |
+| Fused INT4, payload only | 32 MiB | 16.78 µs |
+| Fused INT2, payload only | 16 MiB | 8.39 µs |
+| Fused INT2 with 32 FP16 metadata bits per 32 elements | 24 MiB | 12.58 µs |
+
+These numbers predict the bandwidth component of a streamed read, before any computation. Actual DRAM traffic can differ when a cache line is fetched more than once, when an intermediate remains in L2, or when several queries share KV data inside a thread block.
+
+### When does bit unpacking become compute-bound?
+
+The fused kernel still needs to unpack the codes, load scales and offsets and reconstruct values. Let $N$ be the number of compressed scalar elements, $b_{\rm eff}$ their effective number of bits including regular metadata, and $c$ the arithmetic and logic operations needed per element to recover them. Let $W$ be sustained memory bandwidth and $P$ the effective rate for those operations.
+
+$$
+t_{\rm memory}=\frac{Nb_{\rm eff}}{8W},
+\qquad
+t_{\rm decode}=\frac{Nc}{P}.
+$$
+
+In the ideal case of overlapping loads with reconstruction, the time for this portion is bounded below by
+
+$$
+t_{\rm reconstruct}\geq
+\max(t_{\rm memory},t_{\rm decode}).
+$$
+
+Reconstruction alone can keep pace with memory when
+
+$$
+\frac{8c}{b_{\rm eff}}\leq\frac{P}{W}.
+$$
+
+The left side counts operations per byte of compressed input. Reducing the bit width increases this intensity unless the decoding algorithm also eliminates operations.
+
+In QServe's estimate, naive INT4 reconstruction takes five arithmetic and logic operations per element, while the optimized path takes about two. Four-bit payloads therefore need approximately 10 or 4 operations per byte. The authors estimate the A100 FP32 CUDA-core roofline crossover at 9.8 operations per byte. That explains why the naive INT4 version can exhaust arithmetic capacity even before the full attention calculation. [QServe, §5.3](https://arxiv.org/pdf/2405.04532v3#page=10).
+
+For an illustrative GPU with $W=2$ TB/s and $P=20$ tera-operations/s, the 32K example contains $N=67{,}108{,}864$ scalar KV elements per layer. Assume each is reconstructed once, including for all its associated queries.
+
+| Illustrative format | $c$ | Effective bits | Decode ops per byte | Memory time | Reconstruction ops time |
+|---|---:|---:|---:|---:|---:|
+| Scalar INT4 | 5 | 4 | 10 | 16.78 µs | 16.78 µs |
+| Optimized INT4 | 2 | 4 | 4 | 16.78 µs | 6.71 µs |
+| Scalar INT2 | 5 | 2 | 20 | 8.39 µs | 16.78 µs |
+| Scalar INT2, group metadata | 5 | 3 | 13.33 | 12.58 µs | 16.78 µs |
+
+The last two rows are analytical scenarios using the same scalar operation count to show the effect of bit width. They are not measurements of KIVI. Different instructions have different throughput and may use different GPU execution pipelines. Register pressure, shared-memory usage and dependencies can also limit how closely a kernel approaches the overlap bound.
+
+Now the result from QServe becomes easier to interpret. Its initial KV4 kernel lost to KV8 because the saved bytes came with extra work. Reducing the conversion count and using FP16 arithmetic improved the balance. A further reduction to two bits would halve the payload again, but the improvement predicted by the table depends on also reducing the work per reconstructed element.
+
+### How the quantization axis changes the computation
+
+The location of a scale relative to the reduction dimension matters. Suppose a whole key vector uses a dynamic scale $s_i$ and floating-point offset $a_i$, so $k_{ij}\approx s_i u_{ij}+a_i$. Its unscaled attention score can be written as
+
+$$
+q^\top\hat k_i
+=s_i\sum_j q_j u_{ij}+a_i\sum_j q_j.
+$$
+
+For values quantized with the same per-vector structure, the corresponding output coordinate becomes
+
+$$
+\sum_i p_i\hat v_{ij}
+=\sum_i(p_i s_i)u_{ij}+\sum_i p_i a_i.
+$$
+
+These identities show where scaling can be folded into a dot product or into the attention weights, provided the operand representation and available instructions support it. The actual kernels may still choose to convert and multiply a tile in FP16.
+
+For per-channel key quantization as in KIVI, each channel has a separate scale shared across a group of tokens. A key score sums over channels, so applying a single scale to the completed score would be incorrect. The kernel can reuse the scales over the token group, or incorporate them into the query coordinates for that group. Per-token value quantization has a similar opportunity to reuse each channel-group scale across the values within the row. The placement of these groups determines the load pattern, the number of parameters resident in registers and the reduction strategy.
+
+### Five papers compared at the read path
+
+The formats now imply distinct sequences of GPU operations for the two attention products.
+
+| Method | Score calculation ($QK^\top$) | Value accumulation ($PV$) | Additional work beyond the payload load |
+|---|---|---|---|
+| KIVI | Unpack INT2/INT4, reconstruct channel groups, dot product | Reconstruct token groups and accumulate | Group-parameter loads, FP16 tail and separate products |
+| KVQuant | Unpack index, lookup level, scale, apply RoPE, dot product | Lookup level, scale and accumulate | Sparse correction for outliers, plus K rotation |
+| QServe | Packed bit conversion and FP16 dot product | Packed bit conversion and FP16 accumulation | Dynamic scale and zero point loads |
+| MILLION | Query–codebook products, index lookup and sum | Lookup centroid subvectors, multiply and accumulate | Query-dependent lookup table, centroid gathers, recent FP16 buffer |
+| DiffKV | Read each precision tier, unpack and reduce | Reconstruct each tier and reduce across tokens | Page-table lookup, mixed-width traversal and metadata; online tier changes |
+
+Read these rows together with the write paths. KIVI closes groups in batches. KVQuant calibrates K ranges and performs online V outlier selection. QServe computes dynamic ranges for new rows. MILLION assigns vector indices asynchronously. DiffKV may demote or remove old rows based on scores. Encoding latency therefore affects prefill and cache updates differently across methods, even in implementations where the resulting read kernels have similar throughput. The implementation details come from [KIVI, Figure 3 and §3.3](https://arxiv.org/pdf/2402.02750v2#page=5), [KVQuant, Appendix R](https://arxiv.org/pdf/2401.18079v6#page=25), [QServe, §5.3](https://arxiv.org/pdf/2405.04532v3#page=10), [MILLION, §III](https://arxiv.org/pdf/2504.03661v2#page=4) and [DiffKV, §6.2](https://arxiv.org/pdf/2412.03131v3#page=9).
+
+Consider the difference between KVQuant and MILLION. KVQuant's shared lookup table supplies a reconstructed scalar, which still needs to participate in the multiplication. MILLION's key lookup supplies a dot product for an entire subvector, computed once per query and reused for all tokens with that code. With $M$ subspaces, $J$ centroids per subspace and dimension $d$, building the key table costs approximately $2Jd$ floating-point operations per query, followed by $TM$ lookups and about $T(M-1)$ additions. Dense key scoring costs roughly $2Td$ floating-point operations. For $d=128$, $M=64$, $J=256$ and $T=32{,}768$, the table requires 65,536 FLOPs followed by about 2.10 million lookups, compared with about 8.39 million FLOPs for dense scoring. The lookup traffic, locality and reduction costs determine the realized speedup. At short sequences, the table is rebuilt each step and has fewer opportunities to be reused. Value reconstruction still has to run in both cases.
+
+### What do the published measurements tell us?
+
+Four experiments expose the cost of the read path at different levels. Here the denominator is the baseline stated by each paper.
+
+| Paper | Workload | Comparison | Result |
+|---|---|---|---|
+| KVQuant | A6000, 16K, one value product | FP16 vs NUQ4 with 1% outliers | 203.7 → 124.5 µs, including packing |
+| QServe | A100, 1,024 positions, decode attention | KV8 vs naive KV4 vs optimized KV4 | 0.42 → 0.48 → 0.28 ms |
+| MILLION | A40, 8K prompt, end-to-end TPOT | KIVI-4 vs KVQuant-4 vs MILLION-4 | 47.86 vs 74.90 vs 38.34 ms |
+| DiffKV | L40, decode attention | FP16 vLLM vs K8V8 | 1.7× kernel speedup, versus 2× ideal payload reduction |
+
+Sources are the authors' reported results in [KVQuant, Table 22](https://arxiv.org/pdf/2401.18079v6#page=26), [QServe, Table 1](https://arxiv.org/pdf/2405.04532v3#page=10), [MILLION, Table IV](https://arxiv.org/pdf/2504.03661v2#page=6) and [DiffKV, Figure 15 and §7.3](https://arxiv.org/pdf/2412.03131v3#page=13).
+
+KVQuant's sparse product alone takes 58.2 µs in that example. QServe recovers 0.20 ms by changing the KV4 implementation while preserving its nominal precision. DiffKV attributes part of the gap between its 1.7× measured kernel speedup and the 2× ideal to metadata reads and dequantization. MILLION's TPOT comparison covers the entire decoder, including cache updates and linear layers. KIVI's own Figure 5 similarly measures throughput as the supported batch size changes, so its 2.35–3.47× result cannot be converted into a per-element decoding cost.
+
+The choice also changes quality at the same nominal precision. In MILLION's evaluation on Llama-2-7B, four-bit KVQuant scores 6.99 perplexity on WikiText-2, adding 1% outliers improves it to 5.14, and four-bit MILLION scores 5.21. The FP16 reference is 5.12. Here the sparse correction brings KVQuant slightly closer to the FP16 reference, while the PQ representation reaches a similar perplexity through shared centroids. [MILLION, Table II](https://arxiv.org/pdf/2504.03661v2#page=5).
+
+On long reasoning tasks, the cost of a wrong precision assignment can be much greater. DiffKV reports the following results on QwQ-32B. The scores are percentages, and the final column is DiffKV's reported KV usage as a percentage of FP16.
+
+| Task | FP16 | Uniform INT4 | KIVI-2 | DiffKV | DiffKV KV usage |
+|---|---:|---:|---:|---:|---:|
+| MATH | 90.6 | 87.3 | 80.6 | 90.6 | 26.8% |
+| GPQA | 62.1 | 57.8 | 2.6 | 63.2 | 27.6% |
+| AIME24 | 75.5 | 64.3 | 10.0 | 75.3 | 27.8% |
+
+This is a different quality regime from a perplexity test. For this model, the authors' mixed-precision strategy spends the cache budget unevenly and keeps the original scores close to FP16. The reported cache usage varies with the task. [DiffKV, Table 3](https://arxiv.org/pdf/2412.03131v3#page=13).
+
+For a fixed-batch service, let $f$ be the fraction of a baseline decode step spent in attention, $S$ the attention speedup, and $u$ any additional cache-update time as a fraction of baseline step latency. Holding the rest of the model constant gives
+
+$$
+S_{\rm step}=
+\frac{1}{(1-f)+f/S+u}.
+$$
+
+For example, even a 1.5× attention speedup yields only about 1.15× step speedup if attention accounts for 40% of the baseline and cache updates add no extra latency. Larger admitted batches can produce substantially different service throughput, as DiffKV demonstrates.
+
+To compare the five methods in a new GPU implementation, I would exercise the native cache write and read path, sweep sequence length and batch size, and measure four quantities together: effective bytes per retained token, DRAM traffic per decode step, attention-kernel latency including its reconstruction work, and end-to-end TPOT. Instruction mix, memory stalls, register occupancy and achieved bandwidth would help explain any gap between the storage ratio and the observed kernel speedup. Repeating the measurements at the same retrieval or reasoning quality target would show how much speed each format buys at that quality.
 
 ## Would I admit the contract?
 
